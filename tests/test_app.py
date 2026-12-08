@@ -1,10 +1,13 @@
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
+
+import msgpack
 
 import app
 
@@ -14,10 +17,13 @@ class VideoGeneratorTest(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_output_dir = app.OUTPUT_DIR
         self.original_upload_dir = app.UPLOAD_DIR
+        self.original_voice_dir = app.VOICE_DIR
         app.OUTPUT_DIR = Path(self.temp_dir.name) / "output"
         app.UPLOAD_DIR = Path(self.temp_dir.name) / "uploads"
+        app.VOICE_DIR = Path(self.temp_dir.name) / "voices"
         app.OUTPUT_DIR.mkdir()
         app.UPLOAD_DIR.mkdir()
+        app.VOICE_DIR.mkdir()
         with app.jobs_lock:
             app.jobs.clear()
         with app.upload_sessions_lock:
@@ -27,6 +33,7 @@ class VideoGeneratorTest(unittest.TestCase):
     def tearDown(self):
         app.OUTPUT_DIR = self.original_output_dir
         app.UPLOAD_DIR = self.original_upload_dir
+        app.VOICE_DIR = self.original_voice_dir
         self.temp_dir.cleanup()
 
     def test_homepage_lists_generation_modes_and_social_profiles(self):
@@ -50,8 +57,19 @@ class VideoGeneratorTest(unittest.TestCase):
         self.assertIn(b"local stick-figure scenes", transcript.data)
         self.assertNotIn(b"Character description", transcript.data)
         self.assertEqual(settings.status_code, 200)
-        for setting in (b"platform", b"language", b"gender", b"tone", b"layout"):
+        for setting in (
+            b"platform",
+            b"language",
+            b"gender",
+            b"engine",
+            b"openvoice_language",
+            b"tone",
+            b"layout",
+        ):
             self.assertIn(setting, settings.data)
+        self.assertIn(b'id="voice-profile-file"', settings.data)
+        self.assertNotIn(b"Reference audio transcript (editable)", settings.data)
+        self.assertNotIn(b'name="voice_sample_transcript"', settings.data)
 
     def test_stylesheet_is_served_and_included_in_docker_image(self):
         response = self.client.get("/static/app.css")
@@ -75,6 +93,8 @@ class VideoGeneratorTest(unittest.TestCase):
         ):
             self.assertIn(flow, response.data)
         self.assertIn(b"Whisper is speech-to-text, not text-to-speech", response.data)
+        self.assertIn(b"One-time original voice setup", response.data)
+        self.assertIn(b"Faster-Whisper", response.data)
         response.close()
 
     def test_transcript_only_request_creates_pollable_job(self):
@@ -106,7 +126,282 @@ class VideoGeneratorTest(unittest.TestCase):
         self.assertIn("transcript-only stick-figure visuals", status.json["logs"][0]["message"])
         self.assertEqual(thread_class.call_args.kwargs["args"][4:7], ("hi_female", "calm", "fill"))
         self.assertEqual(status.json["visual_source"], "Local")
-        self.assertEqual(thread_class.call_args.kwargs["args"][-1], "")
+        self.assertEqual(thread_class.call_args.kwargs["args"][11], "")
+        self.assertEqual(thread_class.call_args.kwargs["args"][12], "piper")
+
+    def test_cloning_engine_requires_a_saved_voice_profile(self):
+        response = self.client.post(
+            "/generate",
+            data={
+                "transcript": "A short test transcript.",
+                "mode": "transcript_only",
+                "engine": "fish_speech",
+            },
+            headers={"Accept": "application/json"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("saved reference voice", response.json["error"])
+
+    def test_fish_speech_request_queues_reference_audio_for_cloning(self):
+        app.save_reference_voice(b"reference-audio", "This is the reference voice.", ".wav")
+        with patch.object(app, "Thread") as thread_class:
+            response = self.client.post(
+                "/generate",
+                data={
+                    "transcript": "Narrate this video.",
+                    "mode": "transcript_only",
+                    "engine": "fish_speech",
+                },
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 202)
+        args = thread_class.call_args.kwargs["args"]
+        self.assertEqual(args[12], "fish_speech")
+        self.assertEqual(args[13], b"reference-audio")
+        self.assertEqual(args[14], "This is the reference voice.")
+        status = self.client.get(f"/jobs/{response.json['job_id']}")
+        self.assertEqual(
+            status.json["voice"],
+            "Fish Speech - saved default voice",
+        )
+
+    def test_fish_speech_sends_messagepack_with_reference_to_local_api(self):
+        audio_path = Path(self.temp_dir.name) / "fish-speech.wav"
+        response = io.BytesIO(b"generated-wav")
+        with patch.object(app, "urlopen", return_value=response) as urlopen_mock:
+            app.create_speech(
+                "Narrate this.",
+                audio_path,
+                "fish_speech",
+                "en_female",
+                "natural",
+                lambda _message, _progress: None,
+                b"reference-audio",
+                "Reference words.",
+            )
+
+        request = urlopen_mock.call_args.args[0]
+        payload = msgpack.unpackb(request.data, raw=False)
+        self.assertEqual(request.full_url, f"{app.FISH_SPEECH_URL}?format=msgpack")
+        self.assertEqual(request.get_header("Content-type"), "application/msgpack")
+        self.assertEqual(payload["text"], "Narrate this.")
+        self.assertEqual(payload["references"][0]["audio"], b"reference-audio")
+        self.assertEqual(payload["references"][0]["text"], "Reference words.")
+        self.assertEqual(audio_path.read_bytes(), b"generated-wav")
+
+    def test_f5_tts_request_transcribes_missing_reference_transcript_locally(self):
+        app.save_reference_voice(b"reference-audio", "", ".wav")
+        with (
+            patch.object(app, "transcribe_reference_audio", return_value="Detected words.") as transcribe,
+            patch.object(app, "Thread") as thread_class,
+        ):
+            response = self.client.post(
+                "/generate",
+                data={
+                    "transcript": "Narrate this.",
+                    "mode": "transcript_only",
+                    "engine": "f5_tts",
+                },
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 202)
+        transcribe.assert_called_once_with(b"reference-audio", ".wav")
+        self.assertEqual(thread_class.call_args.kwargs["args"][14], "Detected words.")
+
+    def test_uploaded_voice_can_be_saved_and_reused_for_later_jobs(self):
+        with patch.object(app, "transcribe_reference_audio", return_value="Detected words."):
+            saved_response = self.client.post(
+                "/voice-settings",
+                data={
+                    "voice_sample": (io.BytesIO(b"reference-audio"), "sample.wav"),
+                    "voice_clone_consent": "yes",
+                },
+                headers={"Accept": "application/json"},
+            )
+        self.assertEqual(saved_response.status_code, 200)
+        with (
+            patch.object(app, "Thread") as thread_class,
+        ):
+            response = self.client.post(
+                "/generate",
+                data={
+                    "transcript": "Narrate this.",
+                    "mode": "transcript_only",
+                    "engine": "f5_tts",
+                },
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 202)
+        settings_response = self.client.get("/voice-settings")
+        self.assertEqual(settings_response.json, {"saved": True})
+        self.assertEqual((app.VOICE_DIR / "default_voice.wav").read_bytes(), b"reference-audio")
+        self.assertEqual(thread_class.call_args.kwargs["args"][14], "Detected words.")
+
+        with patch.object(app, "Thread") as reused_thread:
+            reused = self.client.post(
+                "/generate",
+                data={
+                    "transcript": "Narrate another video.",
+                    "mode": "transcript_only",
+                    "engine": "f5_tts",
+                },
+                headers={"Accept": "application/json"},
+            )
+        self.assertEqual(reused.status_code, 202)
+        self.assertEqual(reused_thread.call_args.kwargs["args"][13:16], (
+            b"reference-audio",
+            "Detected words.",
+            ".wav",
+        ))
+
+    def test_voice_settings_auto_transcribes_and_saves_audio(self):
+        with patch.object(app, "transcribe_reference_audio", return_value="Recognized speech.") as transcribe:
+            response = self.client.post(
+                "/voice-settings",
+                data={
+                    "voice_sample": (io.BytesIO(b"reference-audio"), "sample.mp3"),
+                    "voice_clone_consent": "yes",
+                },
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {"saved": True})
+        transcribe.assert_called_once_with(b"reference-audio", ".mp3")
+        self.assertEqual((app.VOICE_DIR / "default_voice.mp3").read_bytes(), b"reference-audio")
+        self.assertEqual(app.saved_reference_voice()[1], "Recognized speech.")
+
+    def test_voice_settings_returns_json_when_transcription_fails(self):
+        with patch.object(
+            app,
+            "transcribe_reference_audio",
+            side_effect=TypeError("incompatible decoder"),
+        ):
+            response = self.client.post(
+                "/voice-settings",
+                data={
+                    "voice_sample": (io.BytesIO(b"reference-audio"), "sample.wav"),
+                    "voice_clone_consent": "yes",
+                },
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertTrue(response.is_json)
+        self.assertIn("incompatible decoder", response.json["error"])
+
+    def test_saved_voice_can_be_deleted_from_settings(self):
+        app.save_reference_voice(b"reference-audio", "Reference words.", ".wav")
+
+        response = self.client.delete("/voice-settings")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {"saved": False})
+        self.assertFalse((app.VOICE_DIR / "default_voice.wav").exists())
+
+    def test_openvoice_request_queues_without_reference_transcript(self):
+        app.save_reference_voice(b"reference-audio", "", ".wav")
+        with patch.object(app, "Thread") as thread_class:
+            response = self.client.post(
+                "/generate",
+                data={
+                    "transcript": "Narrate this.",
+                    "mode": "transcript_only",
+                    "engine": "openvoice_v2",
+                    "openvoice_language": "FR",
+                },
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(thread_class.call_args.kwargs["args"][16], "FR")
+        status = self.client.get(f"/jobs/{response.json['job_id']}")
+        self.assertEqual(
+            status.json["voice"],
+            "OpenVoice V2 - saved default voice (French)",
+        )
+
+    def test_f5_tts_uses_and_removes_reference_audio(self):
+        audio_path = Path(self.temp_dir.name) / "f5-output.wav"
+        with (
+            patch.object(app, "_run_speech_command") as run_command,
+            patch.object(app.shutil, "which", return_value="/fake/f5-tts_infer-cli"),
+        ):
+            app.create_speech(
+                "Narrate this.",
+                audio_path,
+                "f5_tts",
+                "en_female",
+                "natural",
+                lambda _message, _progress: None,
+                b"reference-audio",
+                "Reference words.",
+                ".flac",
+            )
+
+        command = run_command.call_args.args[0]
+        self.assertEqual(command[0], "/fake/f5-tts_infer-cli")
+        self.assertIn("Reference words.", command)
+        self.assertIn("Narrate this.", command)
+        self.assertIn("--output_file", command)
+        self.assertFalse((audio_path.parent / "reference_voice.flac").exists())
+
+    def test_external_speech_timeout_has_clear_error(self):
+        with patch.object(
+            app.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(["f5-tts"], 3600),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                app._run_speech_command(["f5-tts"], "F5-TTS")
+
+    def test_zipvoice_uses_and_removes_reference_audio(self):
+        audio_path = Path(self.temp_dir.name) / "zipvoice-output.wav"
+        with patch.object(app, "_run_speech_command") as run_command:
+            app.create_speech(
+                "Narrate this.",
+                audio_path,
+                "zipvoice",
+                "en_female",
+                "natural",
+                lambda _message, _progress: None,
+                b"reference-audio",
+                "Reference words.",
+                ".wav",
+            )
+
+        command = run_command.call_args.args[0]
+        self.assertIn("zipvoice.bin.infer_zipvoice", command)
+        self.assertIn("--prompt-text", command)
+        self.assertIn("Reference words.", command)
+        self.assertIn("--res-wav-path", command)
+        self.assertFalse((audio_path.parent / "reference_voice.wav").exists())
+
+    def test_openvoice_uses_supported_language_and_cleans_reference_audio(self):
+        audio_path = Path(self.temp_dir.name) / "openvoice-output.wav"
+        with patch.object(app, "_run_speech_command") as run_command:
+            app.create_speech(
+                "Narrate this.",
+                audio_path,
+                "openvoice_v2",
+                "en_female",
+                "natural",
+                lambda _message, _progress: None,
+                b"reference-audio",
+                None,
+                ".wav",
+                "EN",
+            )
+
+        command = run_command.call_args.args[0]
+        self.assertIn("openvoice_adapter.py", command[1])
+        self.assertIn("--language", command)
+        self.assertIn("EN", command)
+        self.assertFalse((audio_path.parent / "reference_voice.wav").exists())
 
     def test_video_framing_preserves_image_by_default_and_supports_fill(self):
         fit_filter = app.frame_filter(720, 1280, "fit")
@@ -241,7 +536,8 @@ class VideoGeneratorTest(unittest.TestCase):
 
             self.assertEqual(response.status_code, 202)
             thread_args = thread_class.call_args.kwargs["args"]
-            self.assertEqual(len(thread_args), 12)
+            self.assertEqual(len(thread_args), 17)
+            self.assertEqual(thread_args[12], "piper")
             audio_path = thread_args[9]
             self.assertEqual(audio_path.suffix, ".mp3")
             self.assertEqual(audio_path.read_bytes(), b"audio123")
@@ -321,7 +617,7 @@ class VideoGeneratorTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 202)
         job_id = response.json["job_id"]
-        self.assertEqual(thread_class.call_args.kwargs["args"][-1], "hf-test-token")
+        self.assertEqual(thread_class.call_args.kwargs["args"][11], "hf-test-token")
         self.assertEqual(app.jobs[job_id]["visual_source"], "Hugging Face")
         self.assertNotIn("hf-test-token", json.dumps(app.jobs[job_id]))
 
@@ -420,11 +716,13 @@ class VideoGeneratorTest(unittest.TestCase):
         with (
             patch.object(app, "run", side_effect=lambda command: commands.append(command)),
             patch.object(app, "ffprobe_duration", return_value=20),
+            patch.object(app, "create_speech") as create_speech,
         ):
             app.create_assets(
                 "",
                 "audio_images",
                 "youtube",
+                "piper",
                 "en_female",
                 "natural",
                 "fit",
@@ -435,6 +733,7 @@ class VideoGeneratorTest(unittest.TestCase):
                 lambda _message, _progress: None,
             )
 
+        create_speech.assert_not_called()
         video_command = commands[-2]
         self.assertIn("concat=n=4", video_command[video_command.index("-filter_complex") + 1])
         self.assertIn("zoompan=", video_command[video_command.index("-filter_complex") + 1])

@@ -4,6 +4,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import textwrap
 import time
 import uuid
@@ -12,11 +14,15 @@ from datetime import datetime
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Callable
-
-from flask import Flask, jsonify, redirect, render_template, request, send_from_directory
 from huggingface_hub import InferenceClient
 from huggingface_hub.errors import HfHubHTTPError, InferenceTimeoutError
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+import msgpack
+from flask import Flask, jsonify, render_template, request, send_from_directory
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -63,6 +69,21 @@ TONES = {
     "calm": {"label": "Calm / measured", "length_scale": 1.12},
     "upbeat": {"label": "Upbeat / brisk", "length_scale": 0.92},
 }
+SPEECH_ENGINES = {
+    "piper": "Piper",
+    "f5_tts": "F5-TTS",
+    "zipvoice": "ZipVoice",
+    "openvoice_v2": "OpenVoice V2",
+    "fish_speech": "Fish Speech",
+}
+OPENVOICE_LANGUAGES = {
+    "EN": "English",
+    "ES": "Spanish",
+    "FR": "French",
+    "ZH": "Chinese",
+    "JP": "Japanese",
+    "KR": "Korean",
+}
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
@@ -71,10 +92,31 @@ MAX_VIDEO_UPLOAD_MB = int(
 )
 MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024
 VIDEO_CHUNK_BYTES = 8 * 1024 * 1024
+FISH_SPEECH_URL = os.environ.get(
+    "FISH_SPEECH_URL", "http://127.0.0.1:8080/v1/tts"
+)
+FISH_SPEECH_API_KEY = os.environ.get("FISH_SPEECH_API_KEY")
+F5_TTS_COMMAND = os.environ.get("F5_TTS_COMMAND", "f5-tts_infer-cli")
+ZIPVOICE_PYTHON = os.environ.get("ZIPVOICE_PYTHON", sys.executable)
+OPENVOICE_PYTHON = os.environ.get("OPENVOICE_PYTHON", sys.executable)
+OPENVOICE_CHECKPOINT_DIR = os.environ.get(
+    "OPENVOICE_CHECKPOINT_DIR", str(BASE_DIR / "checkpoints_v2")
+)
+WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base")
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm"}
-ALLOWED_AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus"}
+ALLOWED_AUDIO_EXTENSIONS = {
+    ".wav",
+    ".mp3",
+    ".flac",
+    ".ogg",
+    ".m4a",
+    ".aac",
+    ".aiff",
+    ".aif",
+    ".opus",
+}
 FORMATS = {
     "youtube": {"label": "YouTube 16:9 (HD)", "width": 1280, "height": 720},
     "vertical": {"label": "Shorts / Reels 9:16", "width": 720, "height": 1280},
@@ -111,6 +153,105 @@ jobs_lock = Lock()
 generation_lock = Lock()
 upload_sessions: dict[str, dict] = {}
 upload_sessions_lock = Lock()
+voice_settings_lock = Lock()
+transcription_lock = Lock()
+transcription_model = None
+
+
+def saved_reference_voice() -> tuple[bytes, str | None, str] | None:
+    settings_path = VOICE_DIR / "default_voice.json"
+    with voice_settings_lock:
+        if not settings_path.is_file():
+            return None
+        try:
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"Could not read the saved voice settings: {exc}") from exc
+        suffix = settings.get("suffix")
+        if suffix not in ALLOWED_AUDIO_EXTENSIONS:
+            raise RuntimeError("The saved voice settings contain an invalid audio format.")
+        audio_path = VOICE_DIR / f"default_voice{suffix}"
+        try:
+            audio = audio_path.read_bytes()
+        except OSError as exc:
+            raise RuntimeError(f"Could not read the saved reference voice: {exc}") from exc
+        return audio, settings.get("transcript"), suffix
+
+
+def save_reference_voice(audio: bytes, transcript: str, suffix: str) -> None:
+    if suffix not in ALLOWED_AUDIO_EXTENSIONS:
+        raise ValueError("The saved voice audio format is not supported.")
+    VOICE_DIR.mkdir(parents=True, exist_ok=True)
+    audio_path = VOICE_DIR / f"default_voice{suffix}"
+    settings_path = VOICE_DIR / "default_voice.json"
+    temporary_audio = audio_path.with_suffix(f"{suffix}.part")
+    temporary_settings = settings_path.with_suffix(".json.part")
+    with voice_settings_lock:
+        try:
+            temporary_audio.write_bytes(audio)
+            temporary_audio.replace(audio_path)
+            temporary_settings.write_text(
+                json.dumps({"suffix": suffix, "transcript": transcript}),
+                encoding="utf-8",
+            )
+            temporary_settings.replace(settings_path)
+            for old_suffix in ALLOWED_AUDIO_EXTENSIONS - {suffix}:
+                (VOICE_DIR / f"default_voice{old_suffix}").unlink(missing_ok=True)
+        finally:
+            temporary_audio.unlink(missing_ok=True)
+            temporary_settings.unlink(missing_ok=True)
+
+
+def delete_saved_reference_voice() -> None:
+    with voice_settings_lock:
+        (VOICE_DIR / "default_voice.json").unlink(missing_ok=True)
+        for suffix in ALLOWED_AUDIO_EXTENSIONS:
+            (VOICE_DIR / f"default_voice{suffix}").unlink(missing_ok=True)
+
+
+def transcribe_reference_audio(audio: bytes, suffix: str) -> str:
+    global transcription_model
+    try:
+        import av
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise RuntimeError(
+            "Local transcription is unavailable. Install the project requirements "
+            "and restart the app."
+        ) from exc
+
+    VOICE_DIR.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    with transcription_lock:
+        try:
+            with tempfile.NamedTemporaryFile(
+                suffix=suffix,
+                prefix="transcription-",
+                dir=VOICE_DIR,
+                delete=False,
+            ) as audio_file:
+                temporary_path = Path(audio_file.name)
+                audio_file.write(audio)
+            if transcription_model is None:
+                transcription_model = WhisperModel(
+                    WHISPER_MODEL,
+                    device="cpu",
+                    compute_type="int8",
+                )
+            try:
+                segments, _ = transcription_model.transcribe(
+                    str(temporary_path),
+                    vad_filter=True,
+                )
+                transcript = " ".join(segment.text.strip() for segment in segments).strip()
+            except (av.error.FFmpegError, OSError, TypeError, ValueError) as exc:
+                raise RuntimeError(f"Could not transcribe the reference audio: {exc}") from exc
+            if not transcript:
+                raise ValueError("No speech was detected in the reference audio.")
+            return transcript
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
 def run(command: list[str]) -> None:
     if Path(command[0]).name == "ffmpeg":
@@ -150,33 +291,191 @@ def ensure_voice(voice_id: str, log: Callable[[str, int], None]) -> Path:
 def create_speech(
     transcript: str,
     audio_path: Path,
+    engine: str,
     voice_id: str,
     tone: str,
     log: Callable[[str, int], None],
+    voice_sample: bytes | None = None,
+    voice_sample_transcript: str | None = None,
+    voice_sample_suffix: str = ".wav",
+    openvoice_language: str = "EN",
 ) -> None:
-    piper = shutil.which("piper")
-    if piper is None:
-        raise FileNotFoundError("Piper is missing. Install the project requirements and restart.")
-    model_path = ensure_voice(voice_id, log)
-    log(
-        f"Generating speech with Piper: {VOICE_MODELS[voice_id]['label']}; "
-        f"delivery {TONES[tone]['label'].lower()}.",
-        10,
-    )
-    subprocess.run(
-        [
-            piper,
-            "--model",
-            str(model_path),
-            "--output_file",
-            str(audio_path),
-            "--length-scale",
-            str(TONES[tone]["length_scale"]),
-        ],
-        input=transcript,
-        text=True,
-        check=True,
-    )
+    reference_path = None
+    if engine in {"f5_tts", "zipvoice", "openvoice_v2"}:
+        if not voice_sample:
+            raise ValueError(f"{SPEECH_ENGINES[engine]} requires a reference audio clip.")
+        if engine != "openvoice_v2" and not voice_sample_transcript:
+            raise ValueError(
+                f"{SPEECH_ENGINES[engine]} requires the reference audio transcript."
+            )
+        reference_path = audio_path.with_name(f"reference_voice{voice_sample_suffix}")
+        reference_path.write_bytes(voice_sample)
+
+    try:
+        if engine == "f5_tts":
+            command = shutil.which(F5_TTS_COMMAND)
+            if command is None:
+                raise FileNotFoundError(
+                    "F5-TTS is not installed or F5_TTS_COMMAND does not point to "
+                    "f5-tts_infer-cli."
+                )
+            log("Generating speech with F5-TTS using the uploaded reference voice.", 10)
+            speech_command = [
+                command,
+                "--ref_audio",
+                str(reference_path),
+                "--ref_text",
+                voice_sample_transcript,
+                "--gen_text",
+                transcript,
+                "--output_dir",
+                str(audio_path.parent),
+                "--output_file",
+                audio_path.name,
+            ]
+            _run_speech_command(speech_command, "F5-TTS")
+            return
+
+        if engine == "zipvoice":
+            python_command = shutil.which(ZIPVOICE_PYTHON)
+            if python_command is None:
+                raise FileNotFoundError(
+                    "ZipVoice Python was not found. Set ZIPVOICE_PYTHON to its "
+                    "environment's Python executable."
+                )
+            log("Generating speech with ZipVoice using the uploaded reference voice.", 10)
+            speech_command = [
+                python_command,
+                "-m",
+                "zipvoice.bin.infer_zipvoice",
+                "--model-name",
+                "zipvoice_distill",
+                "--prompt-wav",
+                str(reference_path),
+                "--prompt-text",
+                voice_sample_transcript,
+                "--text",
+                transcript,
+                "--res-wav-path",
+                str(audio_path),
+            ]
+            _run_speech_command(speech_command, "ZipVoice")
+            return
+
+        if engine == "openvoice_v2":
+            python_command = shutil.which(OPENVOICE_PYTHON)
+            if python_command is None:
+                raise FileNotFoundError(
+                    "OpenVoice V2 Python was not found. Set OPENVOICE_PYTHON to its "
+                    "environment's Python executable."
+                )
+            if openvoice_language not in OPENVOICE_LANGUAGES:
+                raise ValueError("Choose a supported OpenVoice V2 language.")
+            log(
+                f"Generating speech with OpenVoice V2 ({OPENVOICE_LANGUAGES[openvoice_language]}) "
+                "using the uploaded reference voice.",
+                10,
+            )
+            speech_command = [
+                python_command,
+                str(BASE_DIR / "openvoice_adapter.py"),
+                "--reference-audio",
+                str(reference_path),
+                "--text",
+                transcript,
+                "--output-audio",
+                str(audio_path),
+                "--checkpoint-dir",
+                OPENVOICE_CHECKPOINT_DIR,
+                "--language",
+                openvoice_language,
+            ]
+            _run_speech_command(speech_command, "OpenVoice V2")
+            return
+
+        if engine == "fish_speech":
+            if not voice_sample or not voice_sample_transcript:
+                raise ValueError("Fish Speech requires a reference audio clip and its transcript.")
+            log("Generating speech with Fish Speech using the uploaded reference voice.", 10)
+            payload = msgpack.packb(
+                {
+                    "text": transcript,
+                    "references": [
+                        {"audio": voice_sample, "text": voice_sample_transcript}
+                    ],
+                    "format": "wav",
+                },
+                use_bin_type=True,
+            )
+            headers = {"Content-Type": "application/msgpack"}
+            if FISH_SPEECH_API_KEY:
+                headers["Authorization"] = f"Bearer {FISH_SPEECH_API_KEY}"
+            try:
+                with urlopen(
+                    Request(
+                        f"{FISH_SPEECH_URL}?format=msgpack",
+                        data=payload,
+                        headers=headers,
+                        method="POST",
+                    ),
+                    timeout=3600,
+                ) as response:
+                    audio = response.read()
+            except HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace").strip()
+                raise RuntimeError(
+                    f"Fish Speech returned HTTP {exc.code}: {detail or exc.reason}"
+                ) from exc
+            except URLError as exc:
+                raise RuntimeError(
+                    f"Could not connect to Fish Speech at {FISH_SPEECH_URL}: {exc.reason}"
+                ) from exc
+            if not audio:
+                raise RuntimeError("Fish Speech returned an empty audio response.")
+            audio_path.write_bytes(audio)
+            return
+
+        if engine != "piper":
+            raise ValueError("Choose a valid speech engine.")
+
+        piper = shutil.which("piper")
+        if piper is None:
+            raise FileNotFoundError("Piper is missing. Install the project requirements and restart.")
+        model_path = ensure_voice(voice_id, log)
+        log(
+            f"Generating speech with Piper: {VOICE_MODELS[voice_id]['label']}; "
+            f"delivery {TONES[tone]['label'].lower()}.",
+            10,
+        )
+        subprocess.run(
+            [
+                piper,
+                "--model",
+                str(model_path),
+                "--output_file",
+                str(audio_path),
+                "--length-scale",
+                str(TONES[tone]["length_scale"]),
+            ],
+            input=transcript,
+            text=True,
+            check=True,
+        )
+    finally:
+        if reference_path is not None:
+            reference_path.unlink(missing_ok=True)
+
+
+def _run_speech_command(command: list[str], engine: str) -> None:
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True, timeout=3600)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or str(exc)).strip()
+        raise RuntimeError(f"{engine} failed: {detail[-2000:]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{engine} timed out after 3600 seconds.") from exc
+    except OSError as exc:
+        raise RuntimeError(f"Could not start {engine}: {exc}") from exc
 
 
 def log_job(
@@ -956,6 +1255,7 @@ def create_assets(
     transcript: str,
     mode: str,
     platform: str,
+    engine: str,
     voice_id: str,
     tone: str,
     layout: str,
@@ -965,6 +1265,10 @@ def create_assets(
     work_dir: Path,
     log: Callable[[str, int], None],
     hf_token: str = "",
+    voice_sample: bytes | None = None,
+    voice_sample_transcript: str | None = None,
+    voice_sample_suffix: str = ".wav",
+    openvoice_language: str = "EN",
 ) -> tuple[Path, Path, Path]:
     transcript_path = work_dir / "transcript.txt"
     audio_path = audio_input_path or work_dir / "audio.wav"
@@ -973,7 +1277,18 @@ def create_assets(
     transcript_path.write_text(transcript, encoding="utf-8")
 
     if audio_input_path is None:
-        create_speech(transcript, audio_path, voice_id, tone, log)
+        create_speech(
+            transcript,
+            audio_path,
+            engine,
+            voice_id,
+            tone,
+            log,
+            voice_sample,
+            voice_sample_transcript,
+            voice_sample_suffix,
+            openvoice_language,
+        )
     else:
         log("Using the uploaded audio track.", 10)
     audio_duration = ffprobe_duration(audio_path)
@@ -1191,6 +1506,11 @@ def generate_job(
     audio_input_path: Path | None,
     work_dir: Path,
     hf_token: str = "",
+    engine: str = "piper",
+    voice_sample: bytes | None = None,
+    voice_sample_transcript: str | None = None,
+    voice_sample_suffix: str = ".wav",
+    openvoice_language: str = "EN",
 ) -> None:
     log_job(job_id, "Job is queued; waiting for the generation slot.", status="queued")
     with generation_lock:
@@ -1199,10 +1519,10 @@ def generate_job(
             (
                 (
                     "Generating open-model images through Hugging Face with narration "
-                    f"from Piper: {VOICE_MODELS[voice_id]['label']}."
+                    f"from {SPEECH_ENGINES[engine]}."
                 )
                 if hf_token
-                else f"Generation started with Piper voice: {VOICE_MODELS[voice_id]['label']}."
+                else f"Generation started with {SPEECH_ENGINES[engine]}."
                 if audio_input_path is None
                 else "Generation started with the uploaded audio."
             ),
@@ -1213,6 +1533,7 @@ def generate_job(
                 transcript,
                 mode,
                 platform,
+                engine,
                 voice_id,
                 tone,
                 layout,
@@ -1222,6 +1543,10 @@ def generate_job(
                 work_dir,
                 lambda message, progress: log_job(job_id, message, progress),
                 hf_token,
+                voice_sample,
+                voice_sample_transcript,
+                voice_sample_suffix,
+                openvoice_language,
             )
         except (subprocess.CalledProcessError, ImportError, OSError, RuntimeError, ValueError) as exc:
             files = existing_output_files(work_dir)
@@ -1255,6 +1580,48 @@ def create_page():
 @app.get("/settings")
 def settings_page():
     return render_template("settings.html")
+
+
+@app.get("/voice-settings")
+def voice_settings():
+    try:
+        saved = saved_reference_voice()
+    except RuntimeError as exc:
+        return jsonify(error=str(exc)), 500
+    return jsonify(
+        saved=saved is not None,
+    )
+
+
+@app.post("/voice-settings")
+def store_voice_settings():
+    upload = request.files.get("voice_sample")
+    if upload is None or not upload.filename:
+        return jsonify(error="Select a reference voice recording first."), 400
+    if request.form.get("voice_clone_consent") != "yes":
+        return jsonify(
+            error="Confirm that you own or have permission to clone the reference voice."
+        ), 400
+    suffix = Path(upload.filename).suffix.lower()
+    if suffix not in ALLOWED_AUDIO_EXTENSIONS:
+        return jsonify(
+            error="Use a WAV, MP3, FLAC, OGG, M4A, AAC, AIFF, AIF, or OPUS voice sample."
+        ), 400
+    audio = upload.read()
+    if not audio:
+        return jsonify(error="The voice sample is empty."), 400
+    try:
+        transcript = transcribe_reference_audio(audio, suffix)
+        save_reference_voice(audio, transcript, suffix)
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        return jsonify(error=f"Could not save the default voice: {exc}"), 500
+    return jsonify(saved=True)
+
+
+@app.delete("/voice-settings")
+def remove_voice_settings():
+    delete_saved_reference_voice()
+    return jsonify(saved=False)
 
 
 @app.get("/docs")
@@ -1381,6 +1748,8 @@ def generate():
     layout = request.form.get("layout", "fit")
     use_hf_images = request.form.get("use_hf_images") == "yes"
     hf_token = request.form.get("hf_token", "").strip()
+    engine = request.form.get("engine", "piper")
+    openvoice_language = request.form.get("openvoice_language", "EN")
     uploads = request.files.getlist("images")
 
     if mode != "audio_images" and not transcript:
@@ -1389,9 +1758,13 @@ def generate():
         return jsonify(error="Choose a valid generation mode."), 400
     if platform not in FORMATS:
         return jsonify(error="Choose a valid output format."), 400
+    if engine not in SPEECH_ENGINES:
+        return jsonify(error="Choose a valid speech engine."), 400
+    if mode != "audio_images" and engine == "openvoice_v2" and openvoice_language not in OPENVOICE_LANGUAGES:
+        return jsonify(error="Choose a valid OpenVoice V2 language."), 400
     if language not in {"en", "hi"} or gender not in {"female", "male"}:
         return jsonify(error="Choose a valid narration language and voice."), 400
-    if voice_id not in VOICE_MODELS:
+    if engine == "piper" and voice_id not in VOICE_MODELS:
         return jsonify(error="Choose a valid speech voice."), 400
     if tone not in TONES:
         return jsonify(error="Choose a valid delivery pace."), 400
@@ -1404,6 +1777,32 @@ def generate():
             return jsonify(error="Confirm the Hugging Face inference notice before generating images."), 400
     else:
         hf_token = ""
+
+    voice_sample = None
+    voice_sample_transcript = None
+    voice_sample_suffix = ".wav"
+    if mode != "audio_images" and engine != "piper":
+        try:
+            saved = saved_reference_voice()
+        except RuntimeError as exc:
+            return jsonify(error=str(exc)), 500
+        if saved is None:
+            return jsonify(
+                error=(
+                    f"{SPEECH_ENGINES[engine]} requires a saved reference voice. "
+                    "Upload one once in Global settings."
+                )
+            ), 400
+        voice_sample, voice_sample_transcript, voice_sample_suffix = saved
+        needs_reference_transcript = engine in {"f5_tts", "zipvoice", "fish_speech"}
+        if needs_reference_transcript and not voice_sample_transcript:
+            try:
+                voice_sample_transcript = transcribe_reference_audio(
+                    voice_sample,
+                    voice_sample_suffix,
+                )
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                return jsonify(error=str(exc)), 500
 
     valid_uploads = []
     image_paths = []
@@ -1440,7 +1839,7 @@ def generate():
             suffix = Path(upload.filename).suffix.lower()
             if suffix not in ALLOWED_AUDIO_EXTENSIONS:
                 return jsonify(
-                    error="Use an MP3, WAV, M4A, AAC, OGG, FLAC, or OPUS audio file."
+                    error="Use an MP3, WAV, M4A, AAC, OGG, FLAC, AIFF, AIF, or OPUS audio file."
                 ), 400
             audio_input_path = UPLOAD_DIR / f"{uuid.uuid4().hex}{suffix}"
             upload.save(audio_input_path)
@@ -1492,11 +1891,25 @@ def generate():
             "message": "Generation queued.",
             "logs": [],
             "platform": FORMATS[platform]["label"],
-            "voice": VOICE_MODELS[voice_id]["label"],
+            "voice": (
+                "Uploaded audio"
+                if mode == "audio_images"
+                else (
+                    f"{SPEECH_ENGINES[engine]} - saved default voice"
+                    + (
+                        f" ({OPENVOICE_LANGUAGES[openvoice_language]})"
+                        if engine == "openvoice_v2"
+                        else ""
+                    )
+                    if engine != "piper"
+                    else VOICE_MODELS[voice_id]["label"]
+                )
+            ),
             "language": language,
             "tone": TONES[tone]["label"],
             "mode": mode,
             "visual_source": "Hugging Face" if hf_token else "Local",
+            "speech_engine": engine,
         }
     uploaded_paths = image_paths + [
         path for path in (video_path, audio_input_path) if path is not None
@@ -1537,6 +1950,11 @@ def generate():
             audio_input_path,
             work_dir,
             hf_token,
+            engine,
+            voice_sample,
+            voice_sample_transcript or None,
+            voice_sample_suffix,
+            openvoice_language,
         ),
         daemon=True,
     ).start()

@@ -6,14 +6,15 @@ A Python and Flask app for creating YouTube and Instagram videos from a transcri
 - Transcript + image sequence: an ordered image slideshow plus narration
 - Existing audio + images: cycle ordered images with gentle zoom motion to match an uploaded audio track
 - Transcript + video: uploaded footage with narration replacing its original audio
+- Piper built-in voices or voice cloning with F5-TTS, ZipVoice, OpenVoice V2, or Fish Speech
 - MP4, looping GIF, and WAV outputs, with live upload progress and generation logs
 
 ## Requirements
 
 - Python 3.10+
 - FFmpeg
-- Piper TTS and Pillow (installed from `requirements.txt`)
-- Network access on first use of a narration voice to download its model
+- Piper TTS, Faster-Whisper, and Pillow (installed from `requirements.txt`)
+- Network access on first use of a narration voice or transcription model to download its weights
 
 On Ubuntu/Debian:
 
@@ -36,6 +37,69 @@ To opt in to transcript illustrations, check **Use open-model images (FLUX.1-sch
 Hindi Piper voices are licensed CC BY-NC-SA 4.0 and are for non-commercial use only. Do not select them for monetized content unless you have separate permission. The English LJSpeech and Norman voice datasets are public domain. The pace presets change speaking speed, not emotional expression.
 
 For uploaded images, audio-led slideshows, and video, **Fit** is the default and preserves the full frame with padding. **Fill** crops the edges to fill the selected aspect ratio. Image resizing is done locally with Pillow; FFmpeg is used for final video encoding.
+## Voice cloning engines (optional)
+
+Select **F5-TTS**, **ZipVoice**, **OpenVoice V2**, or **Fish Speech** in the speech-engine menu after saving a reference voice in **Voice settings**. The app automatically transcribes the recording with local Faster-Whisper; there is no reference transcript field to fill in. F5-TTS, ZipVoice, and Fish Speech use the saved transcript; OpenVoice V2 does not require it. The saved audio and transcript are stored in the app's `voices/` directory and reused by cloning engines; use **Delete saved voice** to remove them. This is one shared profile for the whole app instance, not a per-user account, so only save a voice on an instance you control and trust. Use separate model environments for the GPU-heavy cloning engines: their dependencies are deliberately not installed with this app's `requirements.txt`.
+
+### F5-TTS
+
+Follow the [official F5-TTS installation and inference guide](https://github.com/SWivid/F5-TTS#installation). Configure the app with the executable from that environment:
+
+```bash
+F5_TTS_COMMAND=/path/to/f5-tts/bin/f5-tts_infer-cli python3 app.py
+```
+
+The F5-TTS model weights have their own license terms; review the model card before commercial use.
+
+### ZipVoice
+
+Follow the [official ZipVoice installation guide](https://github.com/k2-fsa/ZipVoice#installation). Point the app to the Python executable in the environment where ZipVoice is installed:
+
+```bash
+ZIPVOICE_PYTHON=/path/to/zipvoice/bin/python python3 app.py
+```
+
+The app runs the official `zipvoice.bin.infer_zipvoice` inference module with the `zipvoice_distill` model.
+
+### OpenVoice V2
+
+Follow the [official OpenVoice V2 installation guide](https://github.com/myshell-ai/OpenVoice/blob/main/docs/USAGE.md#openvoice-v2), including its MeloTTS dependency, and download/extract the V2 checkpoints. The checkpoint directory must contain `converter/` and `base_speakers/ses/`. Configure the app as follows:
+
+```bash
+OPENVOICE_PYTHON=/path/to/openvoice/bin/python \
+OPENVOICE_CHECKPOINT_DIR=/path/to/checkpoints_v2 \
+python3 app.py
+```
+
+OpenVoice V2 currently offers English, Spanish, French, Chinese, Japanese, and Korean output in the UI.
+
+### Fish Speech
+
+The app sends a reference recording and its exact transcript to a separately installed local Fish Speech API server. Fish Speech has a separate Python 3.12/PyTorch setup and significant hardware requirements; see its [official installation guide](https://speech.fish.audio/install/) and [inference guide](https://speech.fish.audio/inference/). For example, on a CUDA 12.9 Linux system:
+
+```bash
+git clone https://github.com/fishaudio/fish-speech.git
+cd fish-speech
+conda create -n fish-speech python=3.12
+conda activate fish-speech
+pip install --extra-index-url https://download.pytorch.org/whl/cu129 -e ".[cu129]"
+pip install -U "huggingface_hub[cli]"
+hf download fishaudio/s2-pro --local-dir checkpoints/s2-pro
+python tools/api_server.py \
+  --listen 127.0.0.1:8080 \
+  --llama-checkpoint-path checkpoints/s2-pro \
+  --decoder-checkpoint-path checkpoints/s2-pro/codec.pth \
+  --decoder-config-name modded_dac_vq
+```
+
+In another terminal, start this app with the Fish Speech API endpoint configured:
+
+```bash
+FISH_SPEECH_URL=http://127.0.0.1:8080/v1/tts python3 app.py
+```
+
+If Fish Speech was started with API-key authentication, also set `FISH_SPEECH_API_KEY`. The default endpoint is `http://127.0.0.1:8080/v1/tts`. Fish Speech's current installation guide lists 24 GB GPU memory for S2-Pro (CPU is supported but may be slow); verify its requirements and model license before use. This optional backend is for a local Fish Speech server, not a hosted API.
+
 
 If port 5000 is already in use, start the app on another port:
 

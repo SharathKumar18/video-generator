@@ -29,6 +29,8 @@
         <input type="hidden" name="platform" value="youtube">
         <input type="hidden" name="language" value="en">
         <input type="hidden" name="gender" value="female">
+        <input type="hidden" name="engine" value="piper">
+        <input type="hidden" name="openvoice_language" value="EN">
         <input type="hidden" name="tone" value="natural">
         <input type="hidden" name="layout" value="fit">
 
@@ -87,11 +89,13 @@
     <script>
       const form = document.querySelector("#generator-form");
       const mode = form.elements.mode.value;
-      const settings = ["platform", "language", "gender", "tone", "layout"];
+      const settings = ["platform", "language", "gender", "engine", "openvoice_language", "tone", "layout"];
       const labels = {
         platform: { youtube: "YouTube 16:9", vertical: "Shorts / Reels 9:16", instagram: "Instagram 4:5", square: "Square 1:1" },
         language: { en: "English", hi: "Hindi" },
         gender: { female: "Female voice", male: "Male voice" },
+        engine: { piper: "Piper", f5_tts: "F5-TTS", zipvoice: "ZipVoice", openvoice_v2: "OpenVoice V2", fish_speech: "Fish Speech" },
+        openvoice_language: { EN: "OpenVoice English", ES: "OpenVoice Spanish", FR: "OpenVoice French", ZH: "OpenVoice Chinese", JP: "OpenVoice Japanese", KR: "OpenVoice Korean" },
         tone: { natural: "Natural pace", calm: "Calm pace", upbeat: "Upbeat pace" },
         layout: { fit: "Fit framing", fill: "Fill framing" }
       };
@@ -142,6 +146,19 @@
       function formatSize(bytes) {
         return bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
       }
+      function parseJsonText(text, status) {
+        try {
+          return JSON.parse(text);
+        } catch {
+          const message = /^\s*<(?:!doctype|html)/i.test(text)
+            ? `The server returned an HTML error page instead of JSON (HTTP ${status}). Check the app server logs.`
+            : `The server returned an invalid JSON response (HTTP ${status}).`;
+          throw new Error(message);
+        }
+      }
+      async function readJsonResponse(response) {
+        return parseJsonText(await response.text(), response.status);
+      }
       function showFiles(files) {
         fileList.replaceChildren();
         fileSummary.hidden = files.length === 0;
@@ -190,7 +207,7 @@
           headers: { "Content-Type": "application/json", "Accept": "application/json" },
           body: JSON.stringify({ filename: file.name, size: file.size })
         });
-        const start = await startResponse.json();
+        const start = await readJsonResponse(startResponse);
         if (!startResponse.ok) throw new Error(start.error || `Could not start media upload (HTTP ${startResponse.status}).`);
         let uploadedBytes = 0;
         const chunkCount = Math.ceil(file.size / start.chunk_size);
@@ -241,7 +258,7 @@
       async function watchJob(jobId) {
         while (true) {
           const response = await fetch(`/jobs/${encodeURIComponent(jobId)}`);
-          const job = await response.json();
+          const job = await readJsonResponse(response);
           if (!response.ok) throw new Error(job.error || `Could not read job status (HTTP ${response.status}).`);
           progressMessage.textContent = job.message;
           uploadProgress.value = job.progress;
@@ -269,7 +286,7 @@
         try {
           const data = new FormData();
           data.append("mode", mode);
-          for (const name of ["transcript", "platform", "language", "gender", "tone", "layout"]) {
+          for (const name of ["transcript", "platform", "language", "gender", "engine", "openvoice_language", "tone", "layout"]) {
             const control = form.elements[name];
             if (control) data.append(name, control.value);
           }
@@ -299,8 +316,15 @@
             }
           });
           xhr.addEventListener("load", () => {
-            let response = {};
-            try { response = JSON.parse(xhr.responseText); } catch {}
+            let response;
+            try {
+              response = parseJsonText(xhr.responseText, xhr.status);
+            } catch (error) {
+              progressMessage.textContent = error.message;
+              generateButton.disabled = false;
+              generateButton.textContent = "Try again";
+              return;
+            }
             if (xhr.status !== 202 || !response.job_id) {
               progressMessage.textContent = response.error || `Generation failed (HTTP ${xhr.status}).`;
               generateButton.disabled = false;

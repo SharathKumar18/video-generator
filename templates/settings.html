@@ -40,6 +40,25 @@
               <option value="male">Male</option>
             </select>
           </label>
+          <label class="field">Speech engine
+            <select name="engine" data-setting>
+              <option value="piper">Piper built-in voice</option>
+              <option value="f5_tts">F5-TTS voice cloning</option>
+              <option value="zipvoice">ZipVoice cloning</option>
+              <option value="openvoice_v2">OpenVoice V2 cloning</option>
+              <option value="fish_speech">Fish Speech cloning</option>
+            </select>
+          </label>
+          <label class="field">OpenVoice V2 output language
+            <select name="openvoice_language" data-setting>
+              <option value="EN">English</option>
+              <option value="ES">Spanish</option>
+              <option value="FR">French</option>
+              <option value="ZH">Chinese</option>
+              <option value="JP">Japanese</option>
+              <option value="KR">Korean</option>
+            </select>
+          </label>
           <label class="field">Delivery pace
             <select name="tone" data-setting>
               <option value="natural">Natural</option>
@@ -54,14 +73,45 @@
             </select>
           </label>
         </div>
-        <p class="mode-note">Speech uses the local Piper voice and follows your transcript as written. Hindi voice models are licensed CC BY-NC-SA 4.0 and are for non-commercial use only. Pace changes speaking speed, not emotional expression.</p>
+        <p class="mode-note">Narration follows your transcript as written. Piper is included; cloning engines require their own local setup. Hindi Piper voice models are licensed CC BY-NC-SA 4.0 and are for non-commercial use only. Pace changes speaking speed, not emotional expression.</p>
         <div class="settings-actions">
           <button class="primary-button" type="submit">Save settings</button>
           <a class="secondary-button" href="/">Back to workflows</a>
         </div>
       </form>
+
+      <section class="surface form-card" aria-labelledby="voice-profile-heading">
+        <h2 id="voice-profile-heading">Saved original voice</h2>
+        <p class="mode-note">Upload your original voice once. The app transcribes it locally with Faster-Whisper and saves the audio and transcript for cloning engines. This profile is shared by everyone using this app instance.</p>
+        <form id="voice-profile-form">
+          <label class="field" for="voice-profile-file">Reference recording
+            <input id="voice-profile-file" name="voice_sample" type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aac,.aiff,.aif,.opus" required>
+            <small>WAV, MP3, FLAC, OGG, M4A, AAC, AIFF, or OPUS. Maximum upload size: 16 MB.</small>
+          </label>
+          <label class="check-row">
+            <input id="voice-profile-consent" name="voice_clone_consent" value="yes" type="checkbox" required>
+            <span>I own this recording or have permission to use and clone this voice.</span>
+          </label>
+          <button id="save-voice-profile" class="primary-button" type="submit">Transcribe and save voice</button>
+        </form>
+        <p id="voice-profile-status" class="mode-note" role="status" aria-live="polite">Checking saved voice...</p>
+        <button id="delete-voice-profile" class="secondary-button" type="button" hidden>Delete saved voice</button>
+      </section>
     </main>
     <script>
+      function parseJsonText(text, status) {
+        try {
+          return JSON.parse(text);
+        } catch {
+          const message = /^\s*<(?:!doctype|html)/i.test(text)
+            ? `The server returned an HTML error page instead of JSON (HTTP ${status}). Check the app server logs.`
+            : `The server returned an invalid JSON response (HTTP ${status}).`;
+          throw new Error(message);
+        }
+      }
+      async function readJsonResponse(response) {
+        return parseJsonText(await response.text(), response.status);
+      }
       const settings = Array.from(document.querySelectorAll("[data-setting]"));
       for (const control of settings) {
         const saved = localStorage.getItem(`video-studio.${control.name}`);
@@ -77,6 +127,63 @@
         const returnTo = sessionStorage.getItem("settingsReturnTo") || "/";
         sessionStorage.removeItem("settingsReturnTo");
         location.assign(returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : "/");
+      });
+
+      const voiceProfileForm = document.querySelector("#voice-profile-form");
+      const voiceProfileStatus = document.querySelector("#voice-profile-status");
+      const deleteVoiceProfileButton = document.querySelector("#delete-voice-profile");
+      async function refreshVoiceProfile() {
+        const response = await fetch("/voice-settings", {
+          headers: { Accept: "application/json" }
+        });
+        const profile = await readJsonResponse(response);
+        if (!response.ok) throw new Error(profile.error || `Could not read voice settings (HTTP ${response.status}).`);
+        voiceProfileStatus.textContent = profile.saved
+          ? "A voice profile is saved and ready for cloning engines."
+          : "No original voice is saved yet.";
+        deleteVoiceProfileButton.hidden = !profile.saved;
+      }
+      refreshVoiceProfile().catch((error) => {
+        voiceProfileStatus.textContent = error.message || "Could not read voice settings.";
+      });
+      voiceProfileForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!voiceProfileForm.reportValidity()) return;
+        const button = document.querySelector("#save-voice-profile");
+        button.disabled = true;
+        voiceProfileStatus.textContent = "Transcribing and saving the original voice...";
+        const data = new FormData(voiceProfileForm);
+        try {
+          const response = await fetch("/voice-settings", {
+            method: "POST",
+            headers: { Accept: "application/json" },
+            body: data
+          });
+          const result = await readJsonResponse(response);
+          if (!response.ok) throw new Error(result.error || `Could not save voice settings (HTTP ${response.status}).`);
+          voiceProfileForm.reset();
+          await refreshVoiceProfile();
+        } catch (error) {
+          voiceProfileStatus.textContent = error.message || "Could not save voice settings.";
+        } finally {
+          button.disabled = false;
+        }
+      });
+      deleteVoiceProfileButton.addEventListener("click", async () => {
+        deleteVoiceProfileButton.disabled = true;
+        try {
+          const response = await fetch("/voice-settings", {
+            method: "DELETE",
+            headers: { Accept: "application/json" }
+          });
+          const result = await readJsonResponse(response);
+          if (!response.ok) throw new Error(result.error || `Could not delete the saved voice (HTTP ${response.status}).`);
+          await refreshVoiceProfile();
+        } catch (error) {
+          voiceProfileStatus.textContent = error.message || "Could not delete the saved voice.";
+        } finally {
+          deleteVoiceProfileButton.disabled = false;
+        }
       });
     </script>
   </body>

@@ -3,3 +3,6 @@ piper-tts>=1.2,<2
 Pillow>=10,<12
 gunicorn>=23,<24
 huggingface_hub>=1.0,<3
+msgpack>=1,<2
+faster-whisper>=1.1,<2
+av>=11,<19

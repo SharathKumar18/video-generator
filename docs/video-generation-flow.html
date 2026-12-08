@@ -3,24 +3,20 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Video Generator - Flow and Models</title>
+    <title>Video Generator - Flow and Tools</title>
     <style>
       :root { color-scheme: light; font-family: system-ui, sans-serif; line-height: 1.55; }
-      body { max-width: 1100px; margin: 32px auto; padding: 0 20px; color: #172033; }
+      body { max-width: 1050px; margin: 32px auto; padding: 0 20px; color: #172033; }
       h1, h2 { color: #14365d; }
-      .callout { padding: 14px 18px; border-left: 4px solid #2878c8; background: #eef6ff; }
-      .flow { margin: 24px 0; padding: 16px; border: 1px solid #cbd5e1; border-radius: 12px; }
+      .callout, .flow { margin: 18px 0; padding: 14px 18px; border: 1px solid #cbd5e1; border-radius: 12px; }
+      .callout { border-left: 4px solid #2878c8; background: #eef6ff; }
+      .flow { background: #fff; }
       .flow-track { display: flex; align-items: stretch; gap: 8px; overflow-x: auto; padding: 8px 2px 14px; }
-      .flow-step { flex: 1 0 145px; min-height: 100px; padding: 12px; border: 1px solid #8bb9e7; border-radius: 10px; background: #f1f7ff; }
-      .flow-step.audio { border-color: #9ab77a; background: #f3f8e9; }
-      .flow-step.output { border-color: #dda960; background: #fff5e8; }
-      .flow-step strong { display: block; margin-bottom: 6px; }
-      .flow-arrow { align-self: center; flex: 0 0 auto; color: #64748b; font-size: 1.4rem; font-weight: 700; }
-      .flow-branches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 8px 0 16px; }
-      .flow-branch { padding: 14px; border: 1px solid #9ab77a; border-radius: 10px; background: #f3f8e9; }
-      .flow-branch.remote { border-color: #c1a0e8; background: #f8f3ff; }
-      .flow-branch strong { display: block; margin-bottom: 5px; }
-      .flow-caption { margin: 6px 0 0; color: #64748b; font-size: .9rem; }
+      .step { flex: 1 0 145px; min-height: 82px; padding: 12px; border: 1px solid #8bb9e7; border-radius: 10px; background: #f1f7ff; }
+      .step.audio { border-color: #9ab77a; background: #f3f8e9; }
+      .step.output { border-color: #dda960; background: #fff5e8; }
+      .step strong { display: block; margin-bottom: 5px; }
+      .arrow { align-self: center; flex: 0 0 auto; color: #64748b; font-size: 1.4rem; font-weight: 700; }
       table { width: 100%; border-collapse: collapse; margin: 16px 0 24px; }
       th, td { padding: 10px; border: 1px solid #cbd5e1; text-align: left; vertical-align: top; }
       th { background: #eef3f8; }
@@ -32,153 +28,93 @@
         th, td { border-color: #475569; }
         th, code { background: #1f2937; }
         .callout { background: #172554; }
-        .flow { border-color: #475569; }
-        .flow-step { background: #172554; border-color: #3b82f6; }
-        .flow-step.audio, .flow-branch { background: #1d2b1d; border-color: #5e8b3c; }
-        .flow-step.output { background: #2e261a; border-color: #c07816; }
-        .flow-branch.remote { background: #2a1e39; border-color: #8b5fc0; }
-        .flow-caption, .flow-arrow { color: #94a3b8; }
+        .flow { background: #111827; border-color: #475569; }
+        .step { background: #172554; border-color: #3b82f6; }
+        .step.audio { background: #1d2b1d; border-color: #5e8b3c; }
+        .step.output { background: #2e261a; border-color: #c07816; }
       }
-      @media (max-width: 700px) { .flow-branches { grid-template-columns: 1fr; } }
     </style>
   </head>
   <body>
     <h1>Video Generator: flow, models, and libraries</h1>
-    <p>This page documents each of the four generation flows, the local speech model, optional AI illustrations, and what happens after you submit a job.</p>
+    <p>This guide covers the three transcript-driven workflows and the existing-audio slideshow mode, including the tools used from upload through export.</p>
 
     <div class="callout">
-      <strong>Speech always runs locally with Piper.</strong> Transcript-only visuals use local Pillow drawings by default. FLUX.1-schnell image generation is optional and requires a Hugging Face token and explicit consent. Whisper is not a text-to-speech model; it recognizes speech in audio.
+      <strong>Original voice setup happens once in Global settings.</strong>
+      Upload a recording and confirm you have permission to use the voice. Faster-Whisper transcribes it locally; the audio and recognized transcript are saved in <code>voices/</code>. Selecting F5-TTS, ZipVoice, OpenVoice V2, or Fish Speech automatically reuses the saved profile. There is no editable reference-transcript field. The profile is shared by this app instance, which has no user accounts.
     </div>
 
+    <h2>One-time original voice setup</h2>
+    <div class="flow" aria-label="Original voice setup">
+      <div class="flow-track">
+        <div class="step"><strong>1. Upload</strong>Choose an original audio recording in Global settings and confirm permission.</div><span class="arrow">→</span>
+        <div class="step audio"><strong>2. Faster-Whisper</strong>Run local speech-to-text (ASR) and automatically recognize the exact words.</div><span class="arrow">→</span>
+        <div class="step"><strong>3. Save profile</strong>Store audio and transcript in <code>voices/</code> for reuse by cloning engines.</div><span class="arrow">→</span>
+        <div class="step output"><strong>4. Reuse</strong>Choose a cloning engine in Global settings; the server supplies the profile when narration is generated.</div>
+      </div>
+    </div>
+    <p>Whisper is speech-to-text, not text-to-speech. It is used here only to transcribe the original reference recording; Piper or a selected cloning engine creates narration from the submitted video transcript. Faster-Whisper model weights download on first use.</p>
+
     <h2>Flow 1: Transcript only</h2>
-    <div class="flow" aria-label="Transcript-only generation flow">
+    <div class="flow" aria-label="Transcript only generation flow">
       <div class="flow-track">
-        <div class="flow-step"><strong>Transcript</strong>Paste narration text and choose global settings.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>Flask job</strong>Validate settings and queue a background job.</div><span class="flow-arrow">→</span>
-        <div class="flow-step audio"><strong>Local Piper TTS</strong>Create a WAV from the transcript as written.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>Choose visual path</strong>Is FLUX.1-schnell selected with a token and consent?</div>
+        <div class="step"><strong>Inputs</strong>Paste narration and choose output settings.</div><span class="arrow">→</span>
+        <div class="step"><strong>Flask</strong>Validate settings and queue a background job.</div><span class="arrow">→</span>
+        <div class="step audio"><strong>Speech engine</strong>Piper uses a built-in voice; a cloning engine reuses the saved original voice.</div><span class="arrow">→</span>
+        <div class="step"><strong>Visuals</strong>Pillow draws animated stick figures locally, or optional FLUX.1-schnell generates images through Hugging Face with explicit consent.</div><span class="arrow">→</span>
+        <div class="step"><strong>FFmpeg</strong>Synchronize visuals to narration and encode the selected format.</div><span class="arrow">→</span>
+        <div class="step output"><strong>Outputs</strong>MP4, looping GIF preview, and WAV narration.</div>
       </div>
-      <div class="flow-branches">
-        <div class="flow-branch"><strong>Unchecked: local visuals</strong>Pillow draws animated stick-figure scenes. No image model, token, or transcript upload to a visual provider is needed.</div>
-        <div class="flow-branch remote"><strong>Opted in: Hugging Face images</strong>Send transcript prompts to FLUX.1-schnell through an inference provider. Generate six images; Pillow animates and loops them locally. Provider charges may apply.</div>
-      </div>
-      <div class="flow-track">
-        <div class="flow-step"><strong>Scene loops</strong>Repeat visuals across the narration duration.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>FFmpeg</strong>Encode the selected format and synchronize narration.</div><span class="flow-arrow">→</span>
-        <div class="flow-step output"><strong>Outputs</strong>Full MP4, 15-second GIF preview, and WAV narration.</div>
-      </div>
-      <p class="flow-caption">FLUX.1-schnell creates still images, not speech or GIF animation. This text-to-image provider path does not support character-reference images.</p>
     </div>
 
     <h2>Flow 2: Transcript + images</h2>
     <div class="flow" aria-label="Transcript and images generation flow">
       <div class="flow-track">
-        <div class="flow-step"><strong>Inputs</strong>Transcript and ordered still images.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>Browser</strong>Resize images and upload them with the transcript.</div><span class="flow-arrow">→</span>
-        <div class="flow-step audio"><strong>Local Piper TTS</strong>Create the narration WAV.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>Image timing</strong>Normalize Fit/Fill and assign equal scene durations.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>FFmpeg</strong>Compose slides, narration, and chosen profile.</div><span class="flow-arrow">→</span>
-        <div class="flow-step output"><strong>Outputs</strong>MP4, GIF preview, and WAV.</div>
+        <div class="step"><strong>Inputs</strong>Paste narration and select ordered images.</div><span class="arrow">→</span>
+        <div class="step"><strong>Browser Canvas</strong>Resize images to the selected aspect ratio.</div><span class="arrow">→</span>
+        <div class="step audio"><strong>Speech engine</strong>Generate narration; cloning engines automatically use the saved voice profile.</div><span class="arrow">→</span>
+        <div class="step"><strong>FFmpeg</strong>Apply Fit/Fill framing and time images across the narration.</div><span class="arrow">→</span>
+        <div class="step output"><strong>Outputs</strong>MP4, looping GIF preview, and WAV narration.</div>
       </div>
     </div>
 
     <h2>Flow 3: Existing audio + images</h2>
     <div class="flow" aria-label="Existing audio and images generation flow">
       <div class="flow-track">
-        <div class="flow-step"><strong>Inputs</strong>Audio track and ordered images; transcript not required.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>Chunked upload</strong>Send large audio in sequential 8 MB chunks.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>Duration</strong>Read audio length with ffprobe (or FFmpeg fallback).</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>Image sequence</strong>Cycle images, apply gentle zoom, and allocate scene timing.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>FFmpeg</strong>Encode the visual track to the exact audio duration.</div><span class="flow-arrow">→</span>
-        <div class="flow-step output"><strong>Outputs</strong>MP4, GIF preview, and original uploaded audio.</div>
+        <div class="step"><strong>Inputs</strong>Upload audio and select ordered images; transcript is not required.</div><span class="arrow">→</span>
+        <div class="step"><strong>Chunked upload</strong>Send large audio in sequential 8 MB chunks.</div><span class="arrow">→</span>
+        <div class="step audio"><strong>ffprobe</strong>Measure the uploaded audio duration; no TTS engine or voice profile is used.</div><span class="arrow">→</span>
+        <div class="step"><strong>FFmpeg</strong>Cycle images with gentle zoom motion and match the video duration to the audio.</div><span class="arrow">→</span>
+        <div class="step output"><strong>Outputs</strong>MP4, looping GIF preview, and the original audio.</div>
       </div>
     </div>
 
     <h2>Flow 4: Transcript + video</h2>
     <div class="flow" aria-label="Transcript and video generation flow">
       <div class="flow-track">
-        <div class="flow-step"><strong>Inputs</strong>Transcript and uploaded video.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>Chunked upload</strong>Send video in sequential 8 MB chunks; Flask assembles it.</div><span class="flow-arrow">→</span>
-        <div class="flow-step audio"><strong>Local Piper TTS</strong>Create WAV narration and measure its duration.</div><span class="flow-arrow">→</span>
-        <div class="flow-step"><strong>FFmpeg</strong>Fit/fill, loop or trim video, and replace its source audio.</div><span class="flow-arrow">→</span>
-        <div class="flow-step output"><strong>Outputs</strong>Narrated MP4, GIF preview, and WAV.</div>
+        <div class="step"><strong>Inputs</strong>Paste narration and select an MP4, MOV, M4V, or WebM.</div><span class="arrow">→</span>
+        <div class="step"><strong>Chunked upload</strong>Send video in sequential 8 MB chunks; Flask assembles and validates it.</div><span class="arrow">→</span>
+        <div class="step audio"><strong>Speech engine</strong>Create narration from transcript with Piper or the saved original voice.</div><span class="arrow">→</span>
+        <div class="step"><strong>FFmpeg</strong>Fit or crop the video, then loop or trim it and replace its source audio.</div><span class="arrow">→</span>
+        <div class="step output"><strong>Outputs</strong>Narrated MP4, looping GIF preview, and WAV narration.</div>
       </div>
     </div>
 
-    <h2>Flow inputs at a glance</h2>
+    <h2>Tools used</h2>
     <table>
-      <thead><tr><th>Mode</th><th>Inputs</th><th>Visual processing</th><th>Audio</th></tr></thead>
+      <thead><tr><th>Tool</th><th>Role in the workflow</th><th>Where it runs</th></tr></thead>
       <tbody>
-        <tr><td>Transcript only</td><td>Transcript; optional FLUX.1-schnell opt-in and Hugging Face token</td><td>Unchecked: local animated stick figures. Opted in: six FLUX.1-schnell images, animated locally and looped. Character references are not supported on this provider path.</td><td>Local Piper narration.</td></tr>
-        <tr><td>Transcript + image sequence</td><td>Transcript and ordered images</td><td>Pillow normalizes images; FFmpeg times the sequence to the narration.</td><td>Local Piper narration.</td></tr>
-        <tr><td>Existing audio + images</td><td>Audio track and ordered images</td><td>Images cycle with gentle zoom motion; the MP4 duration matches the uploaded audio.</td><td>Uses the uploaded audio. No transcript or TTS model required.</td></tr>
-        <tr><td>Transcript + video</td><td>Transcript and one MP4, MOV, M4V, or WebM</td><td>FFmpeg fits or crops the uploaded footage, then loops or trims it to the narration duration.</td><td>Original video sound is replaced with local Piper narration.</td></tr>
+        <tr><td>Flask</td><td>Serves the UI, validates uploads, queues jobs, and provides progress/results.</td><td>Local app server.</td></tr>
+        <tr><td>Faster-Whisper</td><td>Transcribes the saved original voice for cloning engines that need reference words.</td><td>Locally; weights are downloaded and cached on first use.</td></tr>
+        <tr><td>Piper</td><td>Generates narration using built-in English or Hindi voices.</td><td>Locally; voice weights download on first use.</td></tr>
+        <tr><td>F5-TTS, ZipVoice, OpenVoice V2, Fish Speech</td><td>Optional voice-cloning engines; the selected engine uses the saved recording. F5-TTS, ZipVoice, and Fish Speech also use its transcript.</td><td>Separate local environments or a separately installed local Fish Speech service. Install and configure each engine as described in the README.</td></tr>
+        <tr><td>Pillow</td><td>Draws transcript-only stick-figure scenes and normalizes uploaded images.</td><td>Locally on the app server.</td></tr>
+        <tr><td>FLUX.1-schnell via Hugging Face Inference Providers</td><td>Optional still-image generation for transcript-only videos; user must provide a token and accept the data-sharing notice.</td><td>Hosted inference only when explicitly selected; provider charges may apply. Transcript text is not sent by default.</td></tr>
+        <tr><td>Browser Canvas and XMLHttpRequest</td><td>Prepares images, displays progress, and uploads large media in sequential 8 MB chunks.</td><td>In the browser; does not call an AI service.</td></tr>
+        <tr><td>FFmpeg and ffprobe</td><td>Reads media duration, fits/crops visuals, encodes H.264/AAC MP4, and creates a looping GIF preview.</td><td>Locally on the app server.</td></tr>
       </tbody>
     </table>
-
-    <h2>Social video format presets</h2>
-    <ul>
-      <li><strong>YouTube landscape:</strong> 16:9, 1280 × 720.</li>
-      <li><strong>YouTube Shorts / Instagram Reels:</strong> 9:16, 720 × 1280.</li>
-      <li><strong>Instagram Feed portrait:</strong> 4:5, 864 × 1080.</li>
-      <li><strong>Square:</strong> 1:1, 1080 × 1080.</li>
-    </ul>
-
-    <h2>Models and libraries</h2>
-    <table>
-      <thead><tr><th>Component</th><th>Task</th><th>Execution and license notes</th></tr></thead>
-      <tbody>
-        <tr>
-          <td>Piper TTS: LJSpeech High (English female), Norman Medium (English male), Priyamvada Medium (Hindi female), and Pratham Medium (Hindi male)</td>
-          <td>Converts the transcript, without translation, to a WAV narration file. Natural, calm, and upbeat presets change phoneme length/speaking pace only; they do not add emotional acting.</td>
-          <td>Runs locally through ONNX Runtime. The English LJSpeech and Norman datasets are public domain. The Hindi Priyamvada and Pratham model cards specify CC BY-NC-SA 4.0; those voices are for non-commercial use only. Check current model cards and conditions before publishing.</td>
-        </tr>
-        <tr>
-          <td>Pillow</td>
-          <td>Normalizes uploaded images and draws or animates looping scenes for transcript-only videos when open-model generation is not selected.</td>
-          <td>Runs locally. The no-key stick-figure fallback does not send the transcript to an image provider.</td>
-        </tr>
-        <tr>
-          <td>FLUX.1-schnell through Hugging Face Inference Providers (optional)</td>
-          <td>Generates six still illustrations for transcript-only videos; Pillow adds motion and FFmpeg assembles the video.</td>
-          <td>Open model weights under Apache 2.0; the model is gated and requires accepting Hugging Face access conditions. Each opted-in job uses the user's token. Inference is hosted by a provider and may be billed. This text-to-image route does not use character-reference images.</td>
-        </tr>
-        <tr>
-          <td>Flask</td>
-          <td>Web form, upload validation, background jobs, status and result endpoints.</td>
-          <td>Python web framework; timestamped job logs and status are saved under <code>output/&lt;job-id&gt;/job.json</code> so completed or partial results can be recovered after a restart.</td>
-        </tr>
-        <tr>
-          <td>Browser Canvas + XMLHttpRequest</td>
-          <td>Resizes still images before upload and reports progress. Videos are streamed to Flask in sequential 8 MB chunks, with a configurable total file-size limit.</td>
-          <td>Runs in the browser; does not call an AI service. Chunking keeps each request small but does not increase the host's available disk space.</td>
-        </tr>
-        <tr>
-          <td>FFmpeg + ffprobe</td>
-          <td>Fits or crops visuals, reads audio duration, encodes H.264/AAC MP4, and creates the looping GIF. FFmpeg errors are included in the job log.</td>
-          <td>Runs locally on the server.</td>
-        </tr>
-      </tbody>
-    </table>
-    <h2>Open image models and hosting constraints</h2>
-    <p>The linked collection includes <a href="https://huggingface.co/black-forest-labs/FLUX.1-schnell">FLUX.1 [schnell]</a> (12B parameters, 1–4 inference steps, Apache 2.0 after accepting its Hugging Face access conditions), <a href="https://huggingface.co/fal/AuraFlow-v0.3">AuraFlow v0.3</a> (7B, beta; its example uses CUDA and 50 steps), and <a href="https://huggingface.co/TencentARC/PhotoMaker-V2">PhotoMaker V2</a> (a character-identity adapter that needs an SDXL base model, rather than a standalone generator). Review each model's current card and license before use.</p>
-    <p>The app uses FLUX.1-schnell through Hugging Face Inference Providers because the Render container is CPU-only. Its open weights have no per-copy model fee, but hosted inference runs through providers such as fal.ai or Wavespeed and may be charged to the token owner. An inference token with provider permission and accepted model access is required. Running the weights locally without an API token needs a suitable GPU and a separate local deployment.</p>
-    <p>Character-reference generation is intentionally deferred: FLUX.1-schnell is exposed here as text-to-image, and PhotoMaker V2 is not currently served by Hugging Face Inference Providers. The app does not claim that a text-to-image model can preserve a face from an uploaded reference.</p>
-
-    <h2>Whisper is speech-to-text, not text-to-speech</h2>
-    <p><a href="https://github.com/openai/whisper">Whisper</a> recognizes speech and produces text (ASR). It cannot turn a transcript into spoken audio. This app's Piper TTS remains the appropriate local model for transcript → narration. Whisper could be added separately for an audio → transcript feature; it is not a replacement for Piper.</p>
-
-    <h2>What happens after Generate</h2>
-    <ol>
-      <li>The browser optimizes selected still images using Fit or Fill. Video files are split into sequential 8 MB chunks and assembled by Flask before generation.</li>
-      <li>Flask validates the transcript and settings, stores the media, creates a background job, and returns its ID.</li>
-      <li>The page polls the job status and displays timestamped server-side log entries; status/logs are also saved to disk for recovery.</li>
-      <li>Piper synthesizes the narration. The app reads its duration with ffprobe.</li>
-      <li>The selected visual mode draws local scenes, optionally requests FLUX.1-schnell images, or prepares uploaded images/video. Existing-audio mode uses ffprobe to time visuals to the audio.</li>
-      <li>FFmpeg encodes the selected profile and creates a 15-second looping GIF preview (4 fps, 360 pixels wide). Audio-led image videos use 24 fps; uploaded-video mode uses 30 fps. The page shows previews and download links.</li>
-    </ol>
-
-    <h2>Hosted deployment</h2>
-    <p>The repository includes a Dockerfile and Render Blueprint. Use <a href="https://render.com/deploy?repo=https://github.com/SharathKumar18/video-generator">Deploy on Render</a> to create a hosted service; Render provides its URL after the first build. The Blueprint uses a free instance and caps each video at 512 MB. Uploads are chunked at 8 MB per request, but free-instance storage is temporary and limited. Use a paid instance with a persistent disk for durable outputs or larger workloads, and set <code>DATA_DIR</code> to the disk mount path. The public app has no user login; anyone with its URL can submit jobs.</p>
+    <p>Cloning dependencies and model licenses vary by engine; review each engine's installation guide and model card before use. Do not upload or clone a voice without permission. Hindi Piper voices are licensed CC BY-NC-SA 4.0 for non-commercial use only.</p>
+    <p>See the <a href="https://github.com/SharathKumar18/video-generator#readme">README</a> for setup instructions and optional engine configuration.</p>
   </body>
 </html>
