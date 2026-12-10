@@ -150,9 +150,11 @@ class VideoGeneratorTest(unittest.TestCase):
     def test_coqui_xtts_uses_saved_reference_and_cleans_it(self):
         audio_path = Path(self.temp_dir.name) / "coqui-output.wav"
         with (
+            patch.object(app.subprocess, "run") as subprocess_run,
             patch.object(app, "_run_speech_command") as run_command,
             patch.object(app.shutil, "which", return_value="/fake/tts"),
         ):
+            subprocess_run.return_value.returncode = 0
             app.create_speech(
                 "Narrate this.",
                 audio_path,
@@ -171,6 +173,26 @@ class VideoGeneratorTest(unittest.TestCase):
         self.assertIn("--speaker_wav", command)
         self.assertIn("Narrate this.", command)
         self.assertFalse((audio_path.parent / "reference_voice.wav").exists())
+
+    def test_coqui_xtts_reports_unusable_executable_before_inference(self):
+        audio_path = Path(self.temp_dir.name) / "coqui-output.wav"
+        with (
+            patch.object(app.subprocess, "run") as subprocess_run,
+            patch.object(app.shutil, "which", return_value="/fake/tts"),
+        ):
+            subprocess_run.return_value.returncode = 1
+            with self.assertRaisesRegex(RuntimeError, "not usable"):
+                app.create_speech(
+                    "Narrate this.",
+                    audio_path,
+                    "coqui_xtts_v2",
+                    "en_female",
+                    "natural",
+                    lambda _message, _progress: None,
+                    b"reference-audio",
+                    "Reference words.",
+                    ".wav",
+                )
 
     def test_create_and_global_settings_pages(self):
         create = self.client.get("/create?mode=audio_images")
@@ -488,7 +510,11 @@ class VideoGeneratorTest(unittest.TestCase):
 
     def test_zipvoice_uses_and_removes_reference_audio(self):
         audio_path = Path(self.temp_dir.name) / "zipvoice-output.wav"
-        with patch.object(app, "_run_speech_command") as run_command:
+        with (
+            patch.object(app.subprocess, "run") as subprocess_run,
+            patch.object(app, "_run_speech_command") as run_command,
+        ):
+            subprocess_run.return_value.returncode = 0
             app.create_speech(
                 "Narrate this.",
                 audio_path,
@@ -508,9 +534,30 @@ class VideoGeneratorTest(unittest.TestCase):
         self.assertIn("--res-wav-path", command)
         self.assertFalse((audio_path.parent / "reference_voice.wav").exists())
 
+    def test_zipvoice_reports_missing_package_before_inference(self):
+        audio_path = Path(self.temp_dir.name) / "zipvoice-output.wav"
+        with patch.object(app.subprocess, "run") as subprocess_run:
+            subprocess_run.return_value.returncode = 1
+            with self.assertRaisesRegex(RuntimeError, "ZipVoice is not installed"):
+                app.create_speech(
+                    "Narrate this.",
+                    audio_path,
+                    "zipvoice",
+                    "en_female",
+                    "natural",
+                    lambda _message, _progress: None,
+                    b"reference-audio",
+                    "Reference words.",
+                    ".wav",
+                )
+
     def test_openvoice_uses_supported_language_and_cleans_reference_audio(self):
         audio_path = Path(self.temp_dir.name) / "openvoice-output.wav"
-        with patch.object(app, "_run_speech_command") as run_command:
+        with (
+            patch.object(app.subprocess, "run") as subprocess_run,
+            patch.object(app, "_run_speech_command") as run_command,
+        ):
+            subprocess_run.return_value.returncode = 0
             app.create_speech(
                 "Narrate this.",
                 audio_path,
@@ -529,6 +576,24 @@ class VideoGeneratorTest(unittest.TestCase):
         self.assertIn("--language", command)
         self.assertIn("EN", command)
         self.assertFalse((audio_path.parent / "reference_voice.wav").exists())
+
+    def test_openvoice_reports_missing_dependencies_before_inference(self):
+        audio_path = Path(self.temp_dir.name) / "openvoice-output.wav"
+        with patch.object(app.subprocess, "run") as subprocess_run:
+            subprocess_run.return_value.returncode = 1
+            with self.assertRaisesRegex(RuntimeError, "dependencies are not installed"):
+                app.create_speech(
+                    "Narrate this.",
+                    audio_path,
+                    "openvoice_v2",
+                    "en_female",
+                    "natural",
+                    lambda _message, _progress: None,
+                    b"reference-audio",
+                    None,
+                    ".wav",
+                    "EN",
+                )
 
     def test_video_framing_preserves_image_by_default_and_supports_fill(self):
         fit_filter = app.frame_filter(720, 1280, "fit")

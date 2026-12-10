@@ -345,6 +345,23 @@ def create_speech(
                     "ZipVoice Python was not found. Set ZIPVOICE_PYTHON to its "
                     "environment's Python executable."
                 )
+            module_check = subprocess.run(
+                [
+                    python_command,
+                    "-c",
+                    "import importlib.util; raise SystemExit("
+                    "0 if importlib.util.find_spec('zipvoice') else 1)",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if module_check.returncode != 0:
+                raise RuntimeError(
+                    "ZipVoice is not installed in the configured Python environment. "
+                    "Install it and set ZIPVOICE_PYTHON to that environment's Python "
+                    "executable."
+                )
             log("Generating speech with ZipVoice using the uploaded reference voice.", 10)
             speech_command = [
                 python_command,
@@ -370,6 +387,24 @@ def create_speech(
                 raise FileNotFoundError(
                     "OpenVoice V2 Python was not found. Set OPENVOICE_PYTHON to its "
                     "environment's Python executable."
+                )
+            module_check = subprocess.run(
+                [
+                    python_command,
+                    "-c",
+                    "import importlib.util; raise SystemExit("
+                    "0 if all(importlib.util.find_spec(name) for name in "
+                    "('torch', 'melo', 'openvoice')) else 1)",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if module_check.returncode != 0:
+                raise RuntimeError(
+                    "OpenVoice V2 dependencies are not installed in the configured "
+                    "Python environment. Install PyTorch, MeloTTS, and OpenVoice, "
+                    "then set OPENVOICE_PYTHON."
                 )
             if openvoice_language not in OPENVOICE_LANGUAGES:
                 raise ValueError("Choose a supported OpenVoice V2 language.")
@@ -401,6 +436,21 @@ def create_speech(
                 raise FileNotFoundError(
                     "Coqui XTTS v2 is not installed or COQUI_XTTS_COMMAND does "
                     "not point to its tts executable."
+                )
+            package_check = subprocess.run(
+                [
+                    command,
+                    "--help",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if package_check.returncode != 0:
+                raise RuntimeError(
+                    "The configured Coqui XTTS v2 executable is not usable. "
+                    "Install Coqui TTS and set COQUI_XTTS_COMMAND to its tts "
+                    "executable."
                 )
             log(
                 "Generating speech with Coqui XTTS v2 using the uploaded reference voice.",
