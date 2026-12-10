@@ -12,7 +12,7 @@ A Python and Flask app for creating YouTube and Instagram videos from a transcri
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.10 or newer (Python 3.12 recommended)
 - FFmpeg
 - Piper TTS, Faster-Whisper, and Pillow (installed from `requirements.txt`)
 - Network access on first use of a narration voice or transcription model to download its weights
@@ -27,8 +27,25 @@ sudo apt-get install -y ffmpeg
 ## Run
 
 ```bash
-python3 -m pip install -r requirements.txt
-python3 app.py
+python3 --version
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python app.py
+```
+
+The first command must show Python 3.10 or newer. On macOS, `python3` can
+still point to an older system installation. If it reports 3.9, install a
+current Python with Homebrew and use its versioned executable:
+
+```bash
+brew install python@3.12
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python app.py
 ```
 
 Open `http://localhost:5000`, choose a workflow, then add its inputs. Set output format, narration language, voice, delivery pace, and framing on the separate **Global settings** screen; those preferences are saved in your browser. For **Existing audio + images**, upload an MP3, WAV, M4A, AAC, OGG, FLAC, or OPUS file and select images in the order they should appear; a transcript is not needed. The image sequence cycles with gentle zoom motion, and the video duration matches the audio. Narration uses the transcript as written; the app does not translate it. Piper voice weights download locally on first use. Transcript-only videos use local stick-figure visuals unless open-model image generation is explicitly selected.
@@ -138,6 +155,100 @@ MAX_VIDEO_UPLOAD_MB=4096 PORT=5050 python3 app.py
 ```
 
 Generated files are kept in `output/<job-id>/`. Uploaded source media is kept in `uploads/`.
+
+## Test speech engines locally
+
+Use a local setup for cloning-engine tests. The app does not bundle F5-TTS,
+ZipVoice, OpenVoice V2, Coqui XTTS v2, or Fish Speech because each engine has
+separate dependencies and, for most engines, a separate Python environment.
+
+1. Create the app environment and install its dependencies:
+
+   ```bash
+   python3.12 -m venv .venv
+   source .venv/bin/activate
+   python -m pip install --upgrade pip
+   python -m pip install -r requirements.txt
+   ```
+
+2. Create one isolated environment for each optional engine you want to test:
+
+   ```bash
+   python3.12 -m venv .venv-f5
+   .venv-f5/bin/python -m pip install --upgrade pip
+   .venv-f5/bin/python -m pip install -r requirements-f5.txt
+
+   python3.12 -m venv .venv-zipvoice
+   .venv-zipvoice/bin/python -m pip install --upgrade pip
+   .venv-zipvoice/bin/python -m pip install -r requirements-zipvoice.txt
+
+   python3.12 -m venv .venv-openvoice
+   .venv-openvoice/bin/python -m pip install --upgrade pip
+   .venv-openvoice/bin/python -m pip install -r requirements-openvoice.txt
+
+   python3.12 -m venv .venv-coqui
+   .venv-coqui/bin/python -m pip install --upgrade pip
+   .venv-coqui/bin/python -m pip install -r requirements-coqui.txt
+   ```
+
+   Fish Speech is a separate server, not a Python package used by this app.
+   Follow the Fish Speech setup in the section below, then start its API server.
+
+3. Start the app with the engine you want to test:
+
+   ```bash
+   # F5-TTS
+   F5_TTS_COMMAND="$PWD/.venv-f5/bin/f5-tts_infer-cli" python app.py
+
+   # ZipVoice
+   ZIPVOICE_PYTHON="$PWD/.venv-zipvoice/bin/python" python app.py
+
+   # OpenVoice V2
+   OPENVOICE_PYTHON="$PWD/.venv-openvoice/bin/python" \
+   OPENVOICE_CHECKPOINT_DIR="$PWD/checkpoints_v2" \
+   python app.py
+
+   # Coqui XTTS v2
+   COQUI_XTTS_COMMAND="$PWD/.venv-coqui/bin/tts" python app.py
+
+   # Fish Speech
+   FISH_SPEECH_URL=http://127.0.0.1:8080/v1/tts python app.py
+   ```
+
+4. Open `http://localhost:5000/settings`, upload a short reference recording,
+   and confirm that its transcript is saved. The recording must be audio you own
+   or have permission to use.
+5. Open `http://localhost:5000/text-to-speech`. The engine selector shows
+   `(not available)` for engines whose executable, Python package, checkpoint,
+   or server is not ready. Disabled engines cannot be submitted.
+6. Choose **Built-in voice** and use Piper for a baseline MP3 test. Then test
+   each configured cloning engine by choosing **My custom voice**.
+7. A successful test ends with status `complete`, downloads an MP3, and shows
+   the selected engine in the generation log. If a test fails, use the error in
+   the job log to correct the matching environment variable or installation.
+
+Run the automated tests after changing engine integration:
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+### Optional ZipVoice Docker image
+
+The default Docker image remains small and does not install ZipVoice. Build a
+larger image for a pod or other host with enough disk and memory:
+
+```bash
+docker build --build-arg INSTALL_ZIPVOICE=1 \
+  -t video-generator:zipvoice .
+docker run --rm -p 10000:10000 \
+  -e PORT=10000 \
+  video-generator:zipvoice
+```
+
+The image configures `ZIPVOICE_PYTHON=/opt/zipvoice/bin/python` automatically.
+ZipVoice model weights are downloaded on first use, so the pod needs network
+access and persistent storage if downloads should survive restarts.
 
 ## Use it online
 

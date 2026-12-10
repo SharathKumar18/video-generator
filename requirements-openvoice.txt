@@ -1,0 +1,4 @@
+torch
+torchaudio
+melotts==0.1.1
+openvoice @ git+https://github.com/myshell-ai/OpenVoice.git
