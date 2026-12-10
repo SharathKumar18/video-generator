@@ -54,6 +54,13 @@ Follow the [official F5-TTS installation and inference guide](https://github.com
 F5_TTS_COMMAND=/path/to/f5-tts/bin/f5-tts_infer-cli python3 app.py
 ```
 
+F5-TTS is intentionally not installed in the default Docker image or the Render
+free plan. Its dependencies and model require substantially more disk space and
+memory than that deployment. Run it in a separate environment on a machine with
+enough resources, or use a larger hosted instance with the executable available
+through `F5_TTS_COMMAND`. The UI keeps F5-TTS visible and marks it unavailable
+until that executable is found.
+
 The F5-TTS model weights have their own license terms; review the model card before commercial use.
 
 ### ZipVoice

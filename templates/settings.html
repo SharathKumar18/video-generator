@@ -43,11 +43,9 @@
           <label class="field">Speech engine
             <select name="engine" data-setting>
               <option value="piper">Piper built-in voice</option>
-              <option value="f5_tts">F5-TTS voice cloning</option>
-              <option value="zipvoice">ZipVoice cloning</option>
-              <option value="openvoice_v2">OpenVoice V2 cloning</option>
-              <option value="coqui_xtts_v2">Coqui XTTS v2 cloning</option>
-              <option value="fish_speech">Fish Speech cloning</option>
+              {% for engine, label in (('f5_tts', 'F5-TTS'), ('zipvoice', 'ZipVoice'), ('openvoice_v2', 'OpenVoice V2'), ('coqui_xtts_v2', 'Coqui XTTS v2'), ('fish_speech', 'Fish Speech')) %}
+              <option value="{{ engine }}" {% if not speech_engine_status[engine][0] %}disabled{% endif %}>{{ label }} cloning{% if not speech_engine_status[engine][0] %} (not available){% endif %}</option>
+              {% endfor %}
             </select>
           </label>
           <label class="field">OpenVoice V2 output language
@@ -74,7 +72,7 @@
             </select>
           </label>
         </div>
-        <p class="mode-note">Narration follows your transcript as written. Piper is included; cloning engines require their own local setup. Hindi Piper voice models are licensed CC BY-NC-SA 4.0 and are for non-commercial use only. Pace changes speaking speed, not emotional expression.</p>
+        <p class="mode-note">Narration follows your transcript as written. Piper is included; cloning engines require their own local setup and are disabled until their configured executable, Python environment, or server is available. Hindi Piper voice models are licensed CC BY-NC-SA 4.0 and are for non-commercial use only. Pace changes speaking speed, not emotional expression.</p>
         <div class="settings-actions">
           <button class="primary-button" type="submit">Save settings</button>
           <a class="secondary-button" href="/">Back to workflows</a>

@@ -47,7 +47,19 @@ class VideoGeneratorTest(unittest.TestCase):
         self.assertIn(b'href="/text-to-speech"', response.data)
 
     def test_text_to_speech_page_lists_supported_engines(self):
-        response = self.client.get("/text-to-speech")
+        statuses = {
+            engine: (True, "configured")
+            for engine in (
+                "piper",
+                "f5_tts",
+                "zipvoice",
+                "openvoice_v2",
+                "coqui_xtts_v2",
+                "fish_speech",
+            )
+        }
+        with patch.object(app, "speech_engine_status", return_value=statuses):
+            response = self.client.get("/text-to-speech")
 
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'name="text"', response.data)
@@ -60,6 +72,24 @@ class VideoGeneratorTest(unittest.TestCase):
             b"Fish Speech",
         ):
             self.assertIn(engine, response.data)
+
+    def test_text_to_speech_marks_unavailable_f5_tts(self):
+        statuses = {
+            engine: (engine == "piper", "configured")
+            for engine in (
+                "piper",
+                "f5_tts",
+                "zipvoice",
+                "openvoice_v2",
+                "coqui_xtts_v2",
+                "fish_speech",
+            )
+        }
+        with patch.object(app, "speech_engine_status", return_value=statuses):
+            response = self.client.get("/text-to-speech")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"F5-TTS (not available)", response.data)
 
     def test_text_to_speech_uses_piper_fallback_and_returns_mp3_job(self):
         with patch.object(app, "Thread") as thread_class:

@@ -36,11 +36,9 @@
         <div class="settings-grid">
           <label id="engine-field" class="field" hidden>Custom voice engine
             <select name="engine">
-              <option value="f5_tts">F5-TTS</option>
-              <option value="zipvoice">ZipVoice</option>
-              <option value="openvoice_v2">OpenVoice V2</option>
-              <option value="coqui_xtts_v2">Coqui XTTS v2</option>
-              <option value="fish_speech">Fish Speech</option>
+              {% for engine, label in (('f5_tts', 'F5-TTS'), ('zipvoice', 'ZipVoice'), ('openvoice_v2', 'OpenVoice V2'), ('coqui_xtts_v2', 'Coqui XTTS v2'), ('fish_speech', 'Fish Speech')) %}
+              <option value="{{ engine }}" {% if not speech_engine_status[engine][0] %}disabled{% endif %}>{{ label }}{% if not speech_engine_status[engine][0] %} (not available){% endif %}</option>
+              {% endfor %}
             </select>
           </label>
           <label class="field">Language
@@ -89,9 +87,12 @@
 
       for (const name of ["language", "gender", "engine", "tone"]) {
         const saved = localStorage.getItem(`video-studio.${name}`);
-        if (saved && Array.from(form.elements[name].options).some((option) => option.value === saved)) {
+        if (saved && Array.from(form.elements[name].options).some((option) => option.value === saved && !option.disabled)) {
           form.elements[name].value = saved;
         }
+      }
+      if (engine.selectedOptions[0]?.disabled) {
+        engine.value = Array.from(engine.options).find((option) => !option.disabled)?.value;
       }
       function updateVoiceNote() {
         const custom = voiceSources.some((input) => input.checked && input.value === "custom");

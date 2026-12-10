@@ -3,6 +3,7 @@ import math
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import urlparse
 
 import msgpack
 from flask import Flask, jsonify, render_template, request, send_from_directory
@@ -288,6 +290,71 @@ def ensure_voice(voice_id: str, log: Callable[[str, int], None]) -> Path:
         finally:
             temporary_path.unlink(missing_ok=True)
     return model_path
+
+
+def speech_engine_status() -> dict[str, tuple[bool, str]]:
+    status = {
+        "piper": (shutil.which("piper") is not None, "Built-in"),
+        "f5_tts": (
+            shutil.which(F5_TTS_COMMAND) is not None,
+            "F5_TTS_COMMAND",
+        ),
+        "zipvoice": (
+            bool(shutil.which(ZIPVOICE_PYTHON))
+            and subprocess.run(
+                [
+                    shutil.which(ZIPVOICE_PYTHON),
+                    "-c",
+                    "import importlib.util; raise SystemExit("
+                    "0 if importlib.util.find_spec('zipvoice') else 1)",
+                ],
+                check=False,
+                capture_output=True,
+            ).returncode
+            == 0,
+            "ZIPVOICE_PYTHON",
+        ),
+        "openvoice_v2": (
+            bool(shutil.which(OPENVOICE_PYTHON))
+            and Path(OPENVOICE_CHECKPOINT_DIR).is_dir()
+            and subprocess.run(
+                [
+                    shutil.which(OPENVOICE_PYTHON),
+                    "-c",
+                    "import importlib.util; raise SystemExit("
+                    "0 if all(importlib.util.find_spec(name) for name in "
+                    "('torch', 'melo', 'openvoice')) else 1)",
+                ],
+                check=False,
+                capture_output=True,
+            ).returncode
+            == 0,
+            "OPENVOICE_PYTHON",
+        ),
+        "coqui_xtts_v2": (
+            shutil.which(COQUI_XTTS_COMMAND) is not None,
+            "COQUI_XTTS_COMMAND",
+        ),
+        "fish_speech": (
+            _fish_speech_reachable(),
+            "FISH_SPEECH_URL",
+        ),
+    }
+    return status
+
+
+def _fish_speech_reachable() -> bool:
+    parsed = urlparse(FISH_SPEECH_URL)
+    if not parsed.hostname:
+        return False
+    try:
+        with socket.create_connection(
+            (parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)),
+            timeout=0.5,
+        ):
+            return True
+    except OSError:
+        return False
 
 
 def create_speech(
@@ -1711,12 +1778,18 @@ def create_page():
 
 @app.get("/settings")
 def settings_page():
-    return render_template("settings.html")
+    return render_template(
+        "settings.html",
+        speech_engine_status=speech_engine_status(),
+    )
 
 
 @app.get("/text-to-speech")
 def text_to_speech_page():
-    return render_template("text_to_speech.html")
+    return render_template(
+        "text_to_speech.html",
+        speech_engine_status=speech_engine_status(),
+    )
 
 
 @app.get("/voice-settings")
