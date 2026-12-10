@@ -46,6 +46,7 @@
               <option value="f5_tts">F5-TTS voice cloning</option>
               <option value="zipvoice">ZipVoice cloning</option>
               <option value="openvoice_v2">OpenVoice V2 cloning</option>
+              <option value="coqui_xtts_v2">Coqui XTTS v2 cloning</option>
               <option value="fish_speech">Fish Speech cloning</option>
             </select>
           </label>
@@ -81,8 +82,8 @@
       </form>
 
       <section class="surface form-card" aria-labelledby="voice-profile-heading">
-        <h2 id="voice-profile-heading">Saved original voice</h2>
-        <p class="mode-note">Upload your original voice once. The app transcribes it locally with Faster-Whisper and saves the audio and transcript for cloning engines. This profile is shared by everyone using this app instance.</p>
+        <h2 id="voice-profile-heading">My custom voice</h2>
+        <p class="mode-note">Upload your own voice once. The app transcribes it locally with Faster-Whisper and saves it for F5-TTS, ZipVoice, OpenVoice V2, Coqui XTTS v2, and Fish Speech. This profile is shared by everyone using this app instance.</p>
         <form id="voice-profile-form">
           <label class="field" for="voice-profile-file">Reference recording
             <input id="voice-profile-file" name="voice_sample" type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aac,.aiff,.aif,.opus" required>
@@ -92,7 +93,7 @@
             <input id="voice-profile-consent" name="voice_clone_consent" value="yes" type="checkbox" required>
             <span>I own this recording or have permission to use and clone this voice.</span>
           </label>
-          <button id="save-voice-profile" class="primary-button" type="submit">Transcribe and save voice</button>
+          <button id="save-voice-profile" class="primary-button" type="submit">Upload and save my voice</button>
         </form>
         <p id="voice-profile-status" class="mode-note" role="status" aria-live="polite">Checking saved voice...</p>
         <button id="delete-voice-profile" class="secondary-button" type="button" hidden>Delete saved voice</button>
@@ -139,8 +140,8 @@
         const profile = await readJsonResponse(response);
         if (!response.ok) throw new Error(profile.error || `Could not read voice settings (HTTP ${response.status}).`);
         voiceProfileStatus.textContent = profile.saved
-          ? "A voice profile is saved and ready for cloning engines."
-          : "No original voice is saved yet.";
+          ? "Your custom voice is saved and ready for the text-to-MP3 page."
+          : "No custom voice is saved yet.";
         deleteVoiceProfileButton.hidden = !profile.saved;
       }
       refreshVoiceProfile().catch((error) => {

@@ -6,7 +6,8 @@ A Python and Flask app for creating YouTube and Instagram videos from a transcri
 - Transcript + image sequence: an ordered image slideshow plus narration
 - Existing audio + images: cycle ordered images with gentle zoom motion to match an uploaded audio track
 - Transcript + video: uploaded footage with narration replacing its original audio
-- Piper built-in voices or voice cloning with F5-TTS, ZipVoice, OpenVoice V2, or Fish Speech
+- Piper built-in voices or voice cloning with F5-TTS, ZipVoice, OpenVoice V2, Coqui XTTS v2, or Fish Speech
+- A dedicated text-to-MP3 workflow with built-in male/female voices or the saved cloned voice
 - MP4, looping GIF, and WAV outputs, with live upload progress and generation logs
 
 ## Requirements
@@ -39,7 +40,11 @@ Hindi Piper voices are licensed CC BY-NC-SA 4.0 and are for non-commercial use o
 For uploaded images, audio-led slideshows, and video, **Fit** is the default and preserves the full frame with padding. **Fill** crops the edges to fill the selected aspect ratio. Image resizing is done locally with Pillow; FFmpeg is used for final video encoding.
 ## Voice cloning engines (optional)
 
-Select **F5-TTS**, **ZipVoice**, **OpenVoice V2**, or **Fish Speech** in the speech-engine menu after saving a reference voice in **Voice settings**. The app automatically transcribes the recording with local Faster-Whisper; there is no reference transcript field to fill in. F5-TTS, ZipVoice, and Fish Speech use the saved transcript; OpenVoice V2 does not require it. The saved audio and transcript are stored in the app's `voices/` directory and reused by cloning engines; use **Delete saved voice** to remove them. This is one shared profile for the whole app instance, not a per-user account, so only save a voice on an instance you control and trust. Use separate model environments for the GPU-heavy cloning engines: their dependencies are deliberately not installed with this app's `requirements.txt`.
+Select **F5-TTS**, **ZipVoice**, **OpenVoice V2**, **Coqui XTTS v2**, or **Fish Speech** in the speech-engine menu after saving a reference voice in **Voice settings**. The app automatically transcribes the recording with local Faster-Whisper; there is no reference transcript field to fill in. F5-TTS, ZipVoice, Coqui XTTS v2, and Fish Speech use the saved transcript; OpenVoice V2 does not require it. The saved audio and transcript are stored in the app's `voices/` directory and reused by cloning engines; use **Delete saved voice** to remove them. This is one shared profile for the whole app instance, not a per-user account, so only save a voice on an instance you control and trust. Use separate model environments for the GPU-heavy cloning engines: their dependencies are deliberately not installed with this app's `requirements.txt`.
+
+### Text to MP3
+
+Open **Text to speech** from the home page, enter the text, and choose a speech engine. Piper uses the selected built-in male or female voice without a reference recording. A cloning engine uses the saved voice profile from **Global settings** and returns an MP3 download. The selected engine must be installed and configured separately.
 
 ### F5-TTS
 
@@ -72,6 +77,16 @@ python3 app.py
 ```
 
 OpenVoice V2 currently offers English, Spanish, French, Chinese, Japanese, and Korean output in the UI.
+
+### Coqui XTTS v2
+
+Install the community-maintained Coqui TTS package in a separate Python environment and point the app to its `tts` executable:
+
+```bash
+COQUI_XTTS_COMMAND=/path/to/coqui/bin/tts python3 app.py
+```
+
+The app uses the `tts_models/multilingual/multi-dataset/xtts_v2` model and the saved reference recording. Review the model and package licenses before commercial use.
 
 ### Fish Speech
 

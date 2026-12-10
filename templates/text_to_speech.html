@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Text to speech · Video Studio</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  </head>
+  <body>
+    <main class="page-shell">
+      <nav class="topbar" aria-label="Main navigation">
+        <a class="brand" href="/"><span class="brand-mark">V</span><span>Video Studio</span></a>
+        <div class="top-links"><a class="top-link" href="/settings">Global settings</a></div>
+      </nav>
+      <header class="hero">
+        <p class="eyebrow">Text to speech</p>
+        <h1>Turn text into an MP3.</h1>
+        <p class="hero-copy">Use your saved cloned voice, or choose a built-in male or female voice.</p>
+      </header>
+
+      <form id="speech-form" class="surface form-card">
+        <label class="field" for="speech-text">Text
+          <textarea id="speech-text" name="text" placeholder="Enter the text you want to speak..." required></textarea>
+        </label>
+        <fieldset class="voice-source-options">
+          <legend>Voice source</legend>
+          <label class="check-row">
+            <input type="radio" name="voice_source" value="built_in" checked>
+            <span><strong>Built-in voice</strong><br>Use a Piper male or female voice.</span>
+          </label>
+          <label class="check-row">
+            <input type="radio" name="voice_source" value="custom">
+            <span><strong>My custom voice</strong><br>Use the voice uploaded once in Global settings.</span>
+          </label>
+        </fieldset>
+        <div class="settings-grid">
+          <label id="engine-field" class="field" hidden>Custom voice engine
+            <select name="engine">
+              <option value="f5_tts">F5-TTS</option>
+              <option value="zipvoice">ZipVoice</option>
+              <option value="openvoice_v2">OpenVoice V2</option>
+              <option value="coqui_xtts_v2">Coqui XTTS v2</option>
+              <option value="fish_speech">Fish Speech</option>
+            </select>
+          </label>
+          <label class="field">Language
+            <select name="language">
+              <option value="en">English</option>
+              <option value="hi">Hindi</option>
+            </select>
+          </label>
+          <label id="gender-field" class="field">Built-in voice
+            <select name="gender">
+              <option value="female">Female</option>
+              <option value="male">Male</option>
+            </select>
+          </label>
+          <label class="field">Delivery pace
+            <select name="tone">
+              <option value="natural">Natural</option>
+              <option value="calm">Calm / measured</option>
+              <option value="upbeat">Upbeat / brisk</option>
+            </select>
+          </label>
+        </div>
+        <p id="voice-note" class="mode-note">Piper uses the selected built-in voice. Add your recording once in <a href="/settings">Global settings</a>, then choose a cloning engine here.</p>
+        <button id="generate-speech-button" class="primary-button" type="submit">Generate MP3</button>
+      </form>
+
+      <section id="speech-progress" class="surface progress-panel" aria-live="polite" hidden>
+        <div class="progress-top"><h2>Generating MP3</h2><span class="progress-message" id="speech-message"></span></div>
+        <progress id="speech-progress-bar" max="100" value="0"></progress>
+        <div class="activity-log"><h2>Generation log</h2><ul id="speech-log"></ul></div>
+      </section>
+    </main>
+    <script>
+      const form = document.querySelector("#speech-form");
+      const button = document.querySelector("#generate-speech-button");
+      const progress = document.querySelector("#speech-progress");
+      const progressBar = document.querySelector("#speech-progress-bar");
+      const message = document.querySelector("#speech-message");
+      const log = document.querySelector("#speech-log");
+      const engine = form.elements.engine;
+      const gender = form.elements.gender;
+      const engineField = document.querySelector("#engine-field");
+      const genderField = document.querySelector("#gender-field");
+      const voiceNote = document.querySelector("#voice-note");
+      const voiceSources = Array.from(form.elements.voice_source);
+
+      for (const name of ["language", "gender", "engine", "tone"]) {
+        const saved = localStorage.getItem(`video-studio.${name}`);
+        if (saved && Array.from(form.elements[name].options).some((option) => option.value === saved)) {
+          form.elements[name].value = saved;
+        }
+      }
+      function updateVoiceNote() {
+        const custom = voiceSources.some((input) => input.checked && input.value === "custom");
+        engineField.hidden = !custom;
+        genderField.hidden = custom;
+        engine.disabled = !custom;
+        gender.disabled = custom;
+        voiceNote.textContent = custom
+          ? `${engine.options[engine.selectedIndex].text} uses the custom voice saved in Global settings.`
+          : "Piper uses the selected built-in male or female voice.";
+      }
+      engine.addEventListener("change", updateVoiceNote);
+      voiceSources.forEach((input) => input.addEventListener("change", updateVoiceNote));
+      updateVoiceNote();
+
+      function parseResponse(text, status) {
+        try { return JSON.parse(text); }
+        catch { throw new Error(`The server returned an invalid response (HTTP ${status}).`); }
+      }
+      function showLogs(entries) {
+        log.replaceChildren(...entries.map((entry) => {
+          const item = document.createElement("li");
+          const time = document.createElement("time");
+          time.textContent = entry.time;
+          const itemMessage = document.createElement("span");
+          itemMessage.textContent = entry.message;
+          item.append(time, itemMessage);
+          return item;
+        }));
+      }
+      async function watchJob(jobId) {
+        while (true) {
+          const response = await fetch(`/speech-jobs/${encodeURIComponent(jobId)}`);
+          const job = parseResponse(await response.text(), response.status);
+          if (!response.ok) throw new Error(job.error || "Could not read MP3 generation progress.");
+          message.textContent = job.message;
+          progressBar.value = job.progress;
+          showLogs(job.logs);
+          if (job.status === "complete") {
+            location.assign(`/speech-results/${encodeURIComponent(jobId)}`);
+            return;
+          }
+          if (job.status === "failed") throw new Error(job.message);
+          await new Promise((resolve) => setTimeout(resolve, 750));
+        }
+      }
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!form.reportValidity()) return;
+        button.disabled = true;
+        progress.hidden = false;
+        message.textContent = "Starting MP3 generation...";
+        try {
+          const response = await fetch("/generate-speech", {
+            method: "POST",
+            headers: { Accept: "application/json" },
+            body: new FormData(form)
+          });
+          const result = parseResponse(await response.text(), response.status);
+          if (!response.ok || !result.job_id) throw new Error(result.error || "Could not start MP3 generation.");
+          await watchJob(result.job_id);
+        } catch (error) {
+          message.textContent = error.message || "Could not generate the MP3.";
+          button.disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>

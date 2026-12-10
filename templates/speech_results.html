@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MP3 result · Video Studio</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  </head>
+  <body>
+    <main class="page-shell">
+      <nav class="topbar" aria-label="Main navigation">
+        <a class="brand" href="/"><span class="brand-mark">V</span><span>Video Studio</span></a>
+        <div class="top-links"><a class="top-link" href="/text-to-speech">Generate another MP3</a></div>
+      </nav>
+      <header class="hero">
+        <p class="eyebrow">Text to speech</p>
+        <h1>{% if error %}Generation stopped{% else %}Your MP3 is ready{% endif %}</h1>
+        {% if voice %}<p class="hero-copy">Voice: {{ voice }}</p>{% endif %}
+      </header>
+      {% if error %}<p class="error-message">{{ error }}</p>{% endif %}
+      {% if mp3_name %}
+        <section class="surface outputs">
+          <h2>Generated MP3</h2>
+          <audio controls preload="metadata"><source src="/preview/{{ job_id }}/{{ mp3_name }}" type="audio/mpeg"></audio>
+          <div class="output-links"><a href="/download/{{ job_id }}/{{ mp3_name }}">Download MP3</a></div>
+        </section>
+      {% endif %}
+      {% if logs %}
+        <section class="surface progress-panel activity-log">
+          <h2>Generation log</h2>
+          <ul>{% for entry in logs %}<li><time>{{ entry.time }}</time><span>{{ entry.message }}</span></li>{% endfor %}</ul>
+        </section>
+      {% endif %}
+    </main>
+  </body>
+</html>

@@ -54,6 +54,8 @@ input:focus, select:focus, textarea:focus { outline: 3px solid #6378ed28; border
 .privacy-note { border-color: #f1dfb6; background: #fffaf0; color: #755c2c; }
 .check-row { display: flex; align-items: flex-start; gap: 10px; color: #4e5c72; font-size: .86rem; line-height: 1.5; }
 .check-row input { margin-top: 4px; accent-color: #4d61d2; }
+.voice-source-options { display: grid; gap: 12px; margin: 20px 0; padding: 16px; border: 1px solid #e3e8f4; border-radius: 12px; background: #f8faff; }
+.voice-source-options legend { padding: 0 7px; color: #344158; font-size: .91rem; font-weight: 690; }
 .file-summary { margin: 14px 0 0; padding: 12px 14px; border-radius: 11px; background: #f6f8fc; color: #617087; font-size: .86rem; }
 .file-summary ul { margin: 8px 0 0; padding-left: 19px; }
 .primary-button, .secondary-button { display: inline-flex; min-height: 46px; align-items: center; justify-content: center; padding: 0 20px; border: 0; border-radius: 11px; font-weight: 760; cursor: pointer; transition: .15s ease; }

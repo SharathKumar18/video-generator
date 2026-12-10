@@ -74,6 +74,7 @@ SPEECH_ENGINES = {
     "f5_tts": "F5-TTS",
     "zipvoice": "ZipVoice",
     "openvoice_v2": "OpenVoice V2",
+    "coqui_xtts_v2": "Coqui XTTS v2",
     "fish_speech": "Fish Speech",
 }
 OPENVOICE_LANGUAGES = {
@@ -102,6 +103,7 @@ OPENVOICE_PYTHON = os.environ.get("OPENVOICE_PYTHON", sys.executable)
 OPENVOICE_CHECKPOINT_DIR = os.environ.get(
     "OPENVOICE_CHECKPOINT_DIR", str(BASE_DIR / "checkpoints_v2")
 )
+COQUI_XTTS_COMMAND = os.environ.get("COQUI_XTTS_COMMAND", "tts")
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base")
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -301,7 +303,7 @@ def create_speech(
     openvoice_language: str = "EN",
 ) -> None:
     reference_path = None
-    if engine in {"f5_tts", "zipvoice", "openvoice_v2"}:
+    if engine in {"f5_tts", "zipvoice", "openvoice_v2", "coqui_xtts_v2"}:
         if not voice_sample:
             raise ValueError(f"{SPEECH_ENGINES[engine]} requires a reference audio clip.")
         if engine != "openvoice_v2" and not voice_sample_transcript:
@@ -391,6 +393,33 @@ def create_speech(
                 openvoice_language,
             ]
             _run_speech_command(speech_command, "OpenVoice V2")
+            return
+
+        if engine == "coqui_xtts_v2":
+            command = shutil.which(COQUI_XTTS_COMMAND)
+            if command is None:
+                raise FileNotFoundError(
+                    "Coqui XTTS v2 is not installed or COQUI_XTTS_COMMAND does "
+                    "not point to its tts executable."
+                )
+            log(
+                "Generating speech with Coqui XTTS v2 using the uploaded reference voice.",
+                10,
+            )
+            speech_command = [
+                command,
+                "--text",
+                transcript,
+                "--speaker_wav",
+                str(reference_path),
+                "--language_idx",
+                "en",
+                "--model_name",
+                "tts_models/multilingual/multi-dataset/xtts_v2",
+                "--out_path",
+                str(audio_path),
+            ]
+            _run_speech_command(speech_command, "Coqui XTTS v2")
             return
 
         if engine == "fish_speech":
@@ -499,6 +528,59 @@ def log_job(
         snapshot = {**job, "logs": list(job["logs"])}
     persist_job(job_id, snapshot)
     print(f"[{job_id}] {entry['time']} {message}", flush=True)
+
+
+def generate_speech_job(
+    job_id: str,
+    transcript: str,
+    engine: str,
+    voice_id: str,
+    tone: str,
+    voice_sample: bytes | None,
+    voice_sample_transcript: str | None,
+    voice_sample_suffix: str,
+) -> None:
+    work_dir = OUTPUT_DIR / job_id
+    wav_path = work_dir / "speech.wav"
+    mp3_path = work_dir / "speech.mp3"
+
+    def log(message: str, progress: int) -> None:
+        log_job(job_id, message, progress=progress, status="running")
+
+    try:
+        create_speech(
+            transcript,
+            wav_path,
+            engine,
+            voice_id,
+            tone,
+            log,
+            voice_sample,
+            voice_sample_transcript,
+            voice_sample_suffix,
+        )
+        log("Converting narration to MP3.", 90)
+        run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(wav_path),
+                "-codec:a",
+                "libmp3lame",
+                "-q:a",
+                "2",
+                str(mp3_path),
+            ]
+        )
+        wav_path.unlink(missing_ok=True)
+        with jobs_lock:
+            jobs[job_id]["files"] = {"mp3": mp3_path.name}
+        log_job(job_id, "MP3 generation complete.", progress=100, status="complete")
+    except (OSError, RuntimeError, ValueError) as exc:
+        with jobs_lock:
+            jobs[job_id]["files"] = {}
+        log_job(job_id, f"MP3 generation failed: {exc}", status="failed")
 
 
 def persist_job(job_id: str, job: dict) -> None:
@@ -1582,6 +1664,11 @@ def settings_page():
     return render_template("settings.html")
 
 
+@app.get("/text-to-speech")
+def text_to_speech_page():
+    return render_template("text_to_speech.html")
+
+
 @app.get("/voice-settings")
 def voice_settings():
     try:
@@ -1616,6 +1703,119 @@ def store_voice_settings():
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         return jsonify(error=f"Could not save the default voice: {exc}"), 500
     return jsonify(saved=True)
+
+
+@app.post("/generate-speech")
+def generate_speech():
+    transcript = request.form.get("text", "").strip()
+    engine = request.form.get("engine", "piper")
+    voice_source = request.form.get("voice_source", "built_in")
+    language = request.form.get("language", DEFAULT_LANGUAGE)
+    gender = request.form.get("gender", DEFAULT_GENDER)
+    tone = request.form.get("tone", "natural")
+    voice_id = f"{language}_{gender}"
+
+    if not transcript:
+        return jsonify(error="Enter text to generate."), 400
+    if voice_source not in {"built_in", "custom"}:
+        return jsonify(error="Choose a built-in or custom voice."), 400
+    if voice_source == "built_in":
+        engine = "piper"
+    elif engine == "piper":
+        return jsonify(error="Choose a cloning engine for your custom voice."), 400
+    if engine not in SPEECH_ENGINES:
+        return jsonify(error="Choose a valid speech engine."), 400
+    if language not in {"en", "hi"} or gender not in {"female", "male"}:
+        return jsonify(error="Choose a valid voice."), 400
+    if engine == "piper" and voice_id not in VOICE_MODELS:
+        return jsonify(error="Choose a valid speech voice."), 400
+    if tone not in TONES:
+        return jsonify(error="Choose a valid delivery pace."), 400
+
+    voice_sample = None
+    voice_sample_transcript = None
+    voice_sample_suffix = ".wav"
+    if engine != "piper":
+        try:
+            saved = saved_reference_voice()
+        except RuntimeError as exc:
+            return jsonify(error=str(exc)), 500
+        if saved is None:
+            return jsonify(
+                error=(
+                    f"{SPEECH_ENGINES[engine]} requires a saved reference voice. "
+                    "Upload one once in Global settings."
+                )
+            ), 400
+        voice_sample, voice_sample_transcript, voice_sample_suffix = saved
+        if engine in {"f5_tts", "zipvoice", "coqui_xtts_v2", "fish_speech"} and not voice_sample_transcript:
+            try:
+                voice_sample_transcript = transcribe_reference_audio(
+                    voice_sample,
+                    voice_sample_suffix,
+                )
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                return jsonify(error=str(exc)), 500
+
+    job_id = uuid.uuid4().hex
+    work_dir = OUTPUT_DIR / job_id
+    work_dir.mkdir(parents=True, exist_ok=True)
+    with jobs_lock:
+        jobs[job_id] = {
+            "status": "queued",
+            "progress": 0,
+            "message": "MP3 generation queued.",
+            "logs": [],
+            "files": {},
+            "voice": (
+                f"{SPEECH_ENGINES[engine]} - saved default voice"
+                if engine != "piper"
+                else VOICE_MODELS[voice_id]["label"]
+            ),
+            "type": "speech",
+        }
+    log_job(job_id, "Received text and voice settings.", status="queued")
+    Thread(
+        target=generate_speech_job,
+        args=(
+            job_id,
+            transcript,
+            engine,
+            voice_id,
+            tone,
+            voice_sample,
+            voice_sample_transcript,
+            voice_sample_suffix,
+        ),
+        daemon=True,
+    ).start()
+    return jsonify(job_id=job_id), 202
+
+
+@app.get("/speech-jobs/<job_id>")
+def speech_job_status(job_id: str):
+    job = read_job(job_id)
+    if job is None or job.get("type") != "speech":
+        return jsonify(error="Speech job not found."), 404
+    return jsonify(job)
+
+
+@app.get("/speech-results/<job_id>")
+def speech_results(job_id: str):
+    job = read_job(job_id)
+    if job is None or job.get("type") != "speech" or job["status"] not in {
+        "complete",
+        "failed",
+    }:
+        return "MP3 generation results are not ready.", 404
+    return render_template(
+        "speech_results.html",
+        job_id=job_id,
+        mp3_name=job.get("files", {}).get("mp3"),
+        logs=job.get("logs", []),
+        voice=job.get("voice"),
+        error=job["message"] if job["status"] == "failed" else None,
+    )
 
 
 @app.delete("/voice-settings")

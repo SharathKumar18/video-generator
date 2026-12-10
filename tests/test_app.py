@@ -44,6 +44,133 @@ class VideoGeneratorTest(unittest.TestCase):
         for mode in ("transcript_only", "images", "video", "audio_images"):
             self.assertIn(f"/create?mode={mode}".encode(), response.data)
         self.assertIn(b'href="/settings"', response.data)
+        self.assertIn(b'href="/text-to-speech"', response.data)
+
+    def test_text_to_speech_page_lists_supported_engines(self):
+        response = self.client.get("/text-to-speech")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'name="text"', response.data)
+        self.assertIn(b"Generate MP3", response.data)
+        for engine in (
+            b"F5-TTS",
+            b"ZipVoice",
+            b"OpenVoice V2",
+            b"Coqui XTTS v2",
+            b"Fish Speech",
+        ):
+            self.assertIn(engine, response.data)
+
+    def test_text_to_speech_uses_piper_fallback_and_returns_mp3_job(self):
+        with patch.object(app, "Thread") as thread_class:
+            response = self.client.post(
+                "/generate-speech",
+                data={
+                    "text": "A short MP3 narration.",
+                    "engine": "piper",
+                    "language": "en",
+                    "gender": "male",
+                    "tone": "natural",
+                },
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 202)
+        args = thread_class.call_args.kwargs["args"]
+        self.assertEqual(args[1], "A short MP3 narration.")
+        self.assertEqual(args[2:5], ("piper", "en_male", "natural"))
+        status = self.client.get(f"/speech-jobs/{response.json['job_id']}")
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.json["voice"], app.VOICE_MODELS["en_male"]["label"])
+
+    def test_text_to_speech_cloning_engine_requires_saved_voice(self):
+        response = self.client.post(
+            "/generate-speech",
+            data={
+                "text": "Clone this.",
+                "engine": "coqui_xtts_v2",
+                "voice_source": "custom",
+            },
+            headers={"Accept": "application/json"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("saved reference voice", response.json["error"])
+
+    def test_text_to_speech_custom_voice_requires_a_cloning_engine(self):
+        response = self.client.post(
+            "/generate-speech",
+            data={
+                "text": "Clone this.",
+                "engine": "piper",
+                "voice_source": "custom",
+            },
+            headers={"Accept": "application/json"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("cloning engine", response.json["error"])
+
+    def test_text_to_speech_converts_generated_audio_to_mp3(self):
+        job_id = uuid4().hex
+        work_dir = app.OUTPUT_DIR / job_id
+        work_dir.mkdir()
+        with app.jobs_lock:
+            app.jobs[job_id] = {
+                "status": "queued",
+                "progress": 0,
+                "message": "Queued.",
+                "logs": [],
+                "files": {},
+                "type": "speech",
+            }
+        with (
+            patch.object(app, "create_speech") as create_speech,
+            patch.object(app, "run") as run,
+        ):
+            app.generate_speech_job(
+                job_id,
+                "Narrate this.",
+                "piper",
+                "en_female",
+                "natural",
+                None,
+                None,
+                ".wav",
+            )
+            (work_dir / "speech.wav").write_bytes(b"wav")
+            run.assert_called_once()
+
+        command = run.call_args.args[0]
+        self.assertEqual(command[0], "ffmpeg")
+        self.assertIn("libmp3lame", command)
+        self.assertIn(str(work_dir / "speech.mp3"), command)
+        create_speech.assert_called_once()
+
+    def test_coqui_xtts_uses_saved_reference_and_cleans_it(self):
+        audio_path = Path(self.temp_dir.name) / "coqui-output.wav"
+        with (
+            patch.object(app, "_run_speech_command") as run_command,
+            patch.object(app.shutil, "which", return_value="/fake/tts"),
+        ):
+            app.create_speech(
+                "Narrate this.",
+                audio_path,
+                "coqui_xtts_v2",
+                "en_female",
+                "natural",
+                lambda _message, _progress: None,
+                b"reference-audio",
+                "Reference words.",
+                ".wav",
+            )
+
+        command = run_command.call_args.args[0]
+        self.assertEqual(command[0], "/fake/tts")
+        self.assertIn("tts_models/multilingual/multi-dataset/xtts_v2", command)
+        self.assertIn("--speaker_wav", command)
+        self.assertIn("Narrate this.", command)
+        self.assertFalse((audio_path.parent / "reference_voice.wav").exists())
 
     def test_create_and_global_settings_pages(self):
         create = self.client.get("/create?mode=audio_images")

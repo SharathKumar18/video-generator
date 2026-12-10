@@ -37,11 +37,11 @@
   </head>
   <body>
     <h1>Video Generator: flow, models, and libraries</h1>
-    <p>This guide covers the three transcript-driven workflows and the existing-audio slideshow mode, including the tools used from upload through export.</p>
+    <p>This guide covers the transcript-driven workflows, the existing-audio slideshow mode, and standalone text-to-MP3 generation, including the tools used from upload through export.</p>
 
     <div class="callout">
       <strong>Original voice setup happens once in Global settings.</strong>
-      Upload a recording and confirm you have permission to use the voice. Faster-Whisper transcribes it locally; the audio and recognized transcript are saved in <code>voices/</code>. Selecting F5-TTS, ZipVoice, OpenVoice V2, or Fish Speech automatically reuses the saved profile. There is no editable reference-transcript field. The profile is shared by this app instance, which has no user accounts.
+      Upload a recording and confirm you have permission to use the voice. Faster-Whisper transcribes it locally; the audio and recognized transcript are saved in <code>voices/</code>. Selecting F5-TTS, ZipVoice, OpenVoice V2, Coqui XTTS v2, or Fish Speech automatically reuses the saved profile. There is no editable reference-transcript field. The profile is shared by this app instance, which has no user accounts.
     </div>
 
     <h2>One-time original voice setup</h2>
@@ -98,6 +98,17 @@
         <div class="step"><strong>FFmpeg</strong>Fit or crop the video, then loop or trim it and replace its source audio.</div><span class="arrow">→</span>
         <div class="step output"><strong>Outputs</strong>Narrated MP4, looping GIF preview, and WAV narration.</div>
       </div>
+
+      <h2>Flow 5: Text to MP3</h2>
+      <div class="flow" aria-label="Text to MP3 generation flow">
+        <div class="flow-track">
+          <div class="step"><strong>Inputs</strong>Enter text and choose Piper or a cloning engine.</div><span class="arrow">→</span>
+          <div class="step"><strong>Voice source</strong>Piper uses a built-in male/female voice; cloning engines reuse the saved original voice.</div><span class="arrow">→</span>
+          <div class="step audio"><strong>Speech engine</strong>Generate narration locally with the selected engine.</div><span class="arrow">→</span>
+          <div class="step"><strong>FFmpeg</strong>Convert the generated WAV to an MP3.</div><span class="arrow">→</span>
+          <div class="step output"><strong>Output</strong>Download the generated MP3.</div>
+        </div>
+      </div>
     </div>
 
     <h2>Tools used</h2>
@@ -107,7 +118,7 @@
         <tr><td>Flask</td><td>Serves the UI, validates uploads, queues jobs, and provides progress/results.</td><td>Local app server.</td></tr>
         <tr><td>Faster-Whisper</td><td>Transcribes the saved original voice for cloning engines that need reference words.</td><td>Locally; weights are downloaded and cached on first use.</td></tr>
         <tr><td>Piper</td><td>Generates narration using built-in English or Hindi voices.</td><td>Locally; voice weights download on first use.</td></tr>
-        <tr><td>F5-TTS, ZipVoice, OpenVoice V2, Fish Speech</td><td>Optional voice-cloning engines; the selected engine uses the saved recording. F5-TTS, ZipVoice, and Fish Speech also use its transcript.</td><td>Separate local environments or a separately installed local Fish Speech service. Install and configure each engine as described in the README.</td></tr>
+        <tr><td>F5-TTS, ZipVoice, OpenVoice V2, Coqui XTTS v2, Fish Speech</td><td>Optional voice-cloning engines; the selected engine uses the saved recording. F5-TTS, ZipVoice, Coqui XTTS v2, and Fish Speech also use its transcript.</td><td>Separate local environments or a separately installed local Fish Speech service. Install and configure each engine as described in the README.</td></tr>
         <tr><td>Pillow</td><td>Draws transcript-only stick-figure scenes and normalizes uploaded images.</td><td>Locally on the app server.</td></tr>
         <tr><td>FLUX.1-schnell via Hugging Face Inference Providers</td><td>Optional still-image generation for transcript-only videos; user must provide a token and accept the data-sharing notice.</td><td>Hosted inference only when explicitly selected; provider charges may apply. Transcript text is not sent by default.</td></tr>
         <tr><td>Browser Canvas and XMLHttpRequest</td><td>Prepares images, displays progress, and uploads large media in sequential 8 MB chunks.</td><td>In the browser; does not call an AI service.</td></tr>
